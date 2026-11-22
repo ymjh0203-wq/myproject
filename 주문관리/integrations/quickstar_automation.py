@@ -601,7 +601,18 @@ _APP_LIST_PARSE_JS = r"""
     const seg = txt.slice(idxs[i].pos, i + 1 < idxs.length ? idxs[i + 1].pos : txt.length);
     const name = (seg.match(/([가-힣]{2,4})\s*\((?:해운|항공)/) || [])[1] || "";
     const inv = (seg.match(/CJ대한통운\s*(\d{10,})/) || [])[1] || "";
-    out.push({ gr: idxs[i].gr, name: name, invoice: inv });
+    // 대형화물 송장(경동/대신/건영). 실측 포맷: "CJ대한통운 307... 복사 경동택배 6826... 복사"
+    const large = (seg.match(/(?:경동택배|대신택배|건영택배|건영화물|대신화물)\s*(\d{10,})/) || [])[1] || "";
+    // 매출정리용 단가(CNY)·배송비(원). 실측 포맷: "수량 1 단가 308.00 CNY ... 11.40 kg 26,404 KRW"
+    // (여러 품목이면 단가 합산·수량 합산·품목종류수 count = API _extract_costs와 동일)
+    let unit = 0, tcnt = 0, kinds = 0, mm;
+    const itre = /수량\s*([\d,]+)\s*단가\s*([\d.]+)\s*CNY/g;
+    while ((mm = itre.exec(seg))) { kinds++; tcnt += parseInt(mm[1].replace(/,/g, "")) || 0; unit += parseFloat(mm[2]) || 0; }
+    const sm = seg.match(/[\d.]+\s*kg\s*([\d,]+)\s*KRW/);
+    out.push({ gr: idxs[i].gr, name: name, invoice: inv, large: large,
+               unit: kinds ? Math.round(unit * 100) / 100 : null,
+               ship: sm ? (parseInt(sm[1].replace(/,/g, "")) || null) : null,
+               tcnt: tcnt, kinds: kinds });
   }
   return out;
 }
@@ -637,7 +648,17 @@ _APP_LIST_PARSE_JS_FULL = r"""
     const seg = txt.slice(idxs[i].pos, i + 1 < idxs.length ? idxs[i + 1].pos : txt.length);
     const name = (seg.match(/([가-힣]{2,4})\s*\((?:해운|항공)/) || [])[1] || "";
     const inv = (seg.match(/CJ대한통운\s*(\d{10,})/) || [])[1] || "";
-    out.push({ gr: idxs[i].gr, name: name, invoice: inv });
+    const large = (seg.match(/(?:경동택배|대신택배|건영택배|건영화물|대신화물)\s*(\d{10,})/) || [])[1] || "";
+    // 매출정리용 단가(CNY)·배송비(원). 실측 포맷: "수량 1 단가 308.00 CNY ... 11.40 kg 26,404 KRW"
+    // (여러 품목이면 단가 합산·수량 합산·품목종류수 count = API _extract_costs와 동일)
+    let unit = 0, tcnt = 0, kinds = 0, mm;
+    const itre = /수량\s*([\d,]+)\s*단가\s*([\d.]+)\s*CNY/g;
+    while ((mm = itre.exec(seg))) { kinds++; tcnt += parseInt(mm[1].replace(/,/g, "")) || 0; unit += parseFloat(mm[2]) || 0; }
+    const sm = seg.match(/[\d.]+\s*kg\s*([\d,]+)\s*KRW/);
+    out.push({ gr: idxs[i].gr, name: name, invoice: inv, large: large,
+               unit: kinds ? Math.round(unit * 100) / 100 : null,
+               ship: sm ? (parseInt(sm[1].replace(/,/g, "")) || null) : null,
+               tcnt: tcnt, kinds: kinds });
   }
   const links = [...new Set([...document.querySelectorAll('a')]
       .map(a => a.getAttribute('href') || '')

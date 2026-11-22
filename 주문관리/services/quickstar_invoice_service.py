@@ -203,18 +203,63 @@ def fetch_tracking_for_orders(orders: list, progress=None) -> dict:
     }
 
 
+def _window_days_for(orders: list, margin: int = 6, floor: int = 10, cap: int = 200) -> int:
+    """배송중 주문들 중 '가장 오래된 주문일(ordered_at)'을 덮는 조회기간(일수)을 구합니다.
+    퀵스타 신청일(GR 접수)은 주문일보다 뒤이므로, 주문일까지 거슬러 가면 모든 GR이 목록에 포함됩니다.
+    여유(margin)를 더하고, 최소 floor·최대 cap으로 묶습니다. 날짜가 없으면 floor를 돌려줍니다."""
+    from datetime import date
+    oldest = None
+    for o in orders:
+        s = str(o.get("ordered_at") or "")[:10]
+        if len(s) == 10 and s[4] == "-" and (oldest is None or s < oldest):
+            oldest = s
+    if not oldest:
+        return max(floor, 45)
+    try:
+        y, m, d = (int(x) for x in oldest.split("-"))
+        days = (date.today() - date(y, m, d)).days + margin
+        return max(floor, min(days, cap))
+    except Exception:  # noqa: BLE001
+        return max(floor, 45)
+
+
 def scan_invoice_changes(orders: list, progress=None) -> dict:
-    """배송중 주문들의 GR로 배대지의 '현재 송장'을 조회해, 쿠팡에 등록된 송장과 다른 것을 찾습니다.
-    (배대지가 송장을 바꿨는데 쿠팡엔 옛 송장이 남아있는 주문 = 변경 대상)
+    """배송중 주문들의 GR로 배대지의 '현재 경동(대형화물) 송장'을 조회해, 쿠팡에 등록된 송장과
+    다른 것을 찾습니다. (배대지가 경동 송장으로 바꿨는데 쿠팡엔 옛 송장이 남아있는 주문 = 변경 대상)
+
+    ★속도: 배대지 조회 API는 '분당 10회' 제한이라 GR마다 하나씩이면 수백 건에 수십 분이 걸립니다.
+      그래서 퀵스타 '웹 신청내역'을 **한 번에** 읽어 GR→경동송장으로 매칭합니다(GR채움·송장입력과 동일
+      방식). 웹 목록 한 행에 "CJ대한통운 … 복사 경동택배 6826… 복사"로 경동 송장이 함께 찍혀 있어,
+      여기서 경동(대형화물) 송장을 바로 뽑습니다. 웹에서 못 찾은 GR(기간 밖 등)만 기존 API로 보충합니다.
+
     반환: {ok, changes:[{order_id, market_order_id, receiver, courier_code, old, new}],
-           scanned, with_gr, no_gr, no_invoice, errors, error_samples}"""
+           scanned, with_gr, no_gr, no_invoice, errors, skipped_direct, error_samples}"""
     changes = []
     scanned = with_gr = no_gr = no_invoice = errors = skipped_direct = 0
     error_samples = []
+
+    def _consider(o, new_inv):
+        """경동 새송장(new_inv)이 쿠팡 현재 송장과 다르면 '변경 대상'으로 담습니다. 없으면 건너뜀."""
+        nonlocal no_invoice
+        if not new_inv:
+            no_invoice += 1
+            return
+        cur_inv = str(o.get("invoice_number") or o.get("market_invoice_number") or "").strip()
+        if _digits(new_inv) != _digits(cur_inv):
+            changes.append({
+                "order_id": o["id"],
+                "market_order_id": o["market_order_id"],
+                "receiver": ((o.get("shipping") or {}).get("receiver_name")) or o.get("receiver_name") or "",
+                "courier_code": KDEXP_COURIER,  # 변경은 무조건 경동택배
+                "old": cur_inv,
+                "new": new_inv,
+            })
+
+    # ---- 조회 대상 선별(업체직송·무GR 제외) ----
+    todo = []  # (orig_index, order, gr)
     for i, o in enumerate(orders):
         scanned += 1
-        # ★업체직송(DIRECT)은 실제 택배 운송장이 없습니다(송장칸에 발송일 등이 들어감).
-        #   배대지 CJ송장으로 바꾸면 안 되므로 변경 대상에서 제외합니다.
+        # ★업체직송(DIRECT)은 실제 택배 운송장이 없습니다(송장칸에 발송일 등). 변경 대상에서 제외.
         if str(o.get("delivery_company_code") or "").upper() == "DIRECT":
             skipped_direct += 1
             _progress(progress, i, orders)
@@ -225,32 +270,48 @@ def scan_invoice_changes(orders: list, progress=None) -> dict:
             _progress(progress, i, orders)
             continue
         with_gr += 1
+        todo.append((i, o, gr))
+
+    # ---- 빠른 길: 퀵스타 '웹 신청내역'을 한 번에 읽어 GR→경동송장으로 매칭 ----
+    web_large = None  # {gr: 경동송장(없으면 '')}
+    if todo:
+        try:
+            from integrations import quickstar_automation
+            days = _window_days_for(orders)  # 배송중 최고령 주문까지 덮는 기간
+            listing = quickstar_automation.fetch_all_applications(days_back=days)
+            if listing.get("ok"):
+                web_large = {}
+                for a in (listing.get("rows") or []):
+                    g = str(a.get("gr") or "").strip()
+                    if g and g not in web_large:
+                        web_large[g] = str(a.get("large") or "").strip()
+        except Exception:  # noqa: BLE001
+            web_large = None
+
+    # ---- 웹에서 커버된 GR은 웹값으로 판정, 못 찾은 GR만 API 폴백 모음 ----
+    api_fallback = []
+    for (i, o, gr) in todo:
+        if web_large is not None and gr in web_large:
+            _consider(o, web_large[gr])
+            _progress(progress, i, orders)
+        else:
+            api_fallback.append((i, o, gr))
+
+    # ---- (폴백) 웹에 없던 GR만 기존 API(분당 10회)로 보충. 보통 0~소수 ----
+    for (i, o, gr) in api_fallback:
         try:
             data = (quickstar_client.fetch_application(gr) or {}).get("data") or {}
-            # ★변경 대상은 '경동택배(대형화물, largeInvoice) 송장'만. (사용자 요청)
-            #   CJ 가송장(invoice) 변경분은 잡지 않습니다 — 경동 송장이 없으면 이 주문은 건너뜁니다.
-            code, new_inv = _pick_kdexp_invoice(data)
+            # 변경 대상은 '경동택배(대형화물, largeInvoice) 송장'만. CJ 가송장 변경분은 잡지 않습니다.
+            _code, new_inv = _pick_kdexp_invoice(data)
         except Exception as e:  # noqa: BLE001
             errors += 1
             if len(error_samples) < 6:
                 error_samples.append(f"{o.get('market_order_id') or gr}: {e}")
             _progress(progress, i, orders)
             continue
-        if not new_inv:
-            no_invoice += 1
-            _progress(progress, i, orders)
-            continue
-        cur_inv = str(o.get("invoice_number") or o.get("market_invoice_number") or "").strip()
-        if _digits(new_inv) != _digits(cur_inv):
-            changes.append({
-                "order_id": o["id"],
-                "market_order_id": o["market_order_id"],
-                "receiver": ((o.get("shipping") or {}).get("receiver_name")) or o.get("receiver_name") or "",
-                "courier_code": code or DEFAULT_COUPANG_COURIER,
-                "old": cur_inv,
-                "new": new_inv,
-            })
+        _consider(o, new_inv)
         _progress(progress, i, orders)
+
     return {
         "ok": True,
         "changes": changes,

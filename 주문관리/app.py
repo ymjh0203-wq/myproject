@@ -38,6 +38,7 @@ from ui import (
     order_search,
     purchase_confirmed,
     ready_to_ship,
+    refund_alerts,
     return_compensation,
     return_completed,
     return_orders,
@@ -124,6 +125,7 @@ MENU_ITEMS = [
     ("배송중", shipping.render),
     ("배송완료", delivered.render),
     ("구매확정", purchase_confirmed.render),
+    ("환불알림", refund_alerts.render),
     ("취소주문", canceled_orders.render),
     ("반품주문", return_orders.render),
     ("교환주문", exchange_orders.render),
@@ -148,7 +150,7 @@ VIEWS = dict(MENU_ITEMS)
 # 단계들은 상단에 가로로 쭉 '나열'하고, '설정'만 드롭다운(펼치기)으로 둡니다.
 FLAT_STAGES = [
     "홈", "점검판", "신규주문", "발송대기", "배송중", "배송완료", "구매확정",
-    "취소주문", "반품주문", "교환주문", "통합주문관리", "주문검색", "CS메모관리",
+    "환불알림", "취소주문", "반품주문", "교환주문", "통합주문관리", "주문검색", "CS메모관리",
     "긴급/문의관리", "반품완료(환불완료)", "반품 보상관리",
 ]
 SETTINGS_ITEMS = ["월별 매출", "매출정리", "타오바오 링크", "쇼핑몰 계정", "일반 설정", "엑셀 양식", "문자 발송 이력"]

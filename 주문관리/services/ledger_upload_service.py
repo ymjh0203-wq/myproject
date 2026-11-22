@@ -70,6 +70,22 @@ def _to_float(value):
         return None
 
 
+def _ledger_window_days(ws, data_rows, col_date, default: int = 90, cap: int = 200, margin: int = 7) -> int:
+    """웹 신청내역을 '신청일 기준 최근 N일'로 읽을 때, 시트에서 가장 오래된 주문일을 덮는 N을 구합니다.
+    GR 신청일(접수)은 주문일보다 뒤이므로, 주문일까지 거슬러 가면 모든 GR이 목록에 들어옵니다."""
+    from datetime import date
+    if not col_date:
+        return default
+    oldest = None
+    for r in data_rows:
+        d = _row_date(ws.cell(r, col_date).value)
+        if d and (oldest is None or d < oldest):
+            oldest = d
+    if not oldest:
+        return default
+    return max(15, min((date.today() - oldest).days + margin, cap))
+
+
 def _extract_costs(data: dict, qty: int):
     """배대지 응답에서 (단가CNY, 배송비원, 배대지총수량, 상품종류수)를 뽑습니다."""
     apps = data.get("appList") or []
@@ -232,6 +248,36 @@ def fill_uploaded_ledger(file_bytes: bytes, date_from=None, date_to=None, progre
         except Exception:  # noqa: BLE001 (대조 못해도 아래에서 시트값으로 대조)
             recv_map = {}
 
+    # ---- 빠른 길: 퀵스타 '웹 신청내역'을 한 번에 읽어 GR→(단가·배송비)로 채웁니다 ----
+    #   배대지 조회 API는 '분당 10회' 제한이라 GR마다 부르면 수백 건에 수십 분이 걸립니다.
+    #   웹 신청내역 한 줄에 '수량 N 단가 X CNY … NN kg NN,NNN KRW'로 단가·배송비가 함께 있어,
+    #   한 번 읽어 GR로 매칭하면 수십 배 빠릅니다. (값은 API _extract_costs와 동일함을 실측 확인.
+    #   GR이 곧 그 주문의 배대지 신청서라 'GR로 대조'합니다. 웹엔 전화가 없어 전화 인증 대신
+    #   '수취인명 소프트 교차확인'만 합니다 — 이름이 명백히 다르면 안 채우고 사유만 적습니다.)
+    #   웹이 안 되면(자동화 미로그인 등) web_map=None → 아래 기존 캐시·API 방식으로 그대로 동작.
+    web_map = None
+    if data_rows:
+        try:
+            from integrations import quickstar_automation
+            if not quickstar_automation.is_ready():
+                quickstar_automation.start_daemon()
+                import time as _t
+                for _ in range(12):
+                    if quickstar_automation.is_ready():
+                        break
+                    _t.sleep(1)
+            if quickstar_automation.is_ready():
+                _days = _ledger_window_days(ws, data_rows, col_date)
+                _listing = quickstar_automation.fetch_all_applications(days_back=_days)
+                if _listing.get("ok"):
+                    web_map = {}
+                    for _a in (_listing.get("rows") or []):
+                        _g = str(_a.get("gr") or "").strip()
+                        if _g and _g not in web_map:
+                            web_map[_g] = _a
+        except Exception:  # noqa: BLE001 (웹 실패해도 아래 캐시·API로 채움)
+            web_map = None
+
     gr_cache = {}
     stats = {"rows": 0, "filled_price": 0, "filled_ship": 0,
              "no_gr": 0, "not_in_db": 0, "err": 0, "suspect": 0, "skipped": 0,
@@ -316,7 +362,49 @@ def fill_uploaded_ledger(file_bytes: bytes, date_from=None, date_to=None, progre
                 note = "GR 없음(배대지 접수 안 됨)"
                 stats["no_gr"] += 1
         else:
-            if True:
+            # ---- 웹 우선: 신청내역 한 번 읽기에 이 GR이 있으면 거기서 단가·배송비를 바로 채웁니다 ----
+            _web_handled = False
+            _wa = web_map.get(gr) if web_map is not None else None
+            if _wa is not None and (_wa.get("unit") is not None or _wa.get("ship") is not None):
+                _web_handled = True
+                unit = _wa.get("unit")
+                ship = _wa.get("ship")
+                tcnt = int(_wa.get("tcnt") or 0)
+                kinds = int(_wa.get("kinds") or 0)
+                app_name = _wa.get("name") or ""
+                # 주문 수취인명(앱 DB 우선, 없으면 시트)과 '소프트' 교차확인 — 이름이 명백히 다르면 안 채움.
+                _dbrec = recv_map.get(moid) if moid else None
+                ord_name = ((_dbrec or {}).get("name") or "") or (
+                    str(ws.cell(r, col_name).value or "").strip() if col_name else "")
+                reasons = []
+                if (ledger_match.norm_name(app_name) and ledger_match.norm_name(ord_name)
+                        and ledger_match.norm_name(app_name) != ledger_match.norm_name(ord_name)):
+                    stats["mismatch"] += 1
+                    reasons.append(f"GR 수취인 불일치(배대지 '{app_name}' / 주문 '{ord_name}') — 안 채움")
+                else:
+                    _ref_cell = ws.cell(r, _ref_col)
+                    if unit is not None:
+                        _cc = ws.cell(r, col_cost)
+                        _cc.value = unit
+                        _match_cell_style(_cc, _ref_cell)
+                        _cc.number_format = "0.00"
+                        stats["filled_price"] += 1
+                    if ship is not None:
+                        _sc = ws.cell(r, col_ship)
+                        _sc.value = ship
+                        _match_cell_style(_sc, _ref_cell)
+                        _sc.number_format = "#,##0"
+                        stats["filled_ship"] += 1
+                    if ship is None:
+                        reasons.append("출고 전이라 배송비 없음")
+                    if kinds > 1:
+                        reasons.append(f"의심:GR에 상품 {kinds}종(단가 합산)")
+                        stats["suspect"] += 1
+                    if tcnt and qty and tcnt != qty:
+                        reasons.append(f"의심:수량불일치(배대지{tcnt}/엑셀{qty})")
+                        stats["suspect"] += 1
+                note = " · ".join(reasons)
+            if not _web_handled:
                 try:
                     # ★캐시: 전에 조회해 저장해둔 GR이면 퀵스타 재조회 없이 바로 사용
                     #   (퀵스타 배대지 조회는 분당 10회 제한 → 재실행·중복 GR은 캐시로 즉시).

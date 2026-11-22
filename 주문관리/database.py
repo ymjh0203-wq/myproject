@@ -570,6 +570,9 @@ ADDITIONAL_COLUMNS = {
         # 진행 중(판매자 액션 필요)입니다. receiptStatus가 이미 '완료'여도 이 값이
         # '미처리'면 Wing 출고중지관리에는 요청으로 남아 있습니다.
         ("release_stop_status", "TEXT"),
+        # '환불/취소 알림'에서 판매자가 '확인함'으로 체크한 시각. 값이 있으면 알림 목록에서
+        # 빠집니다(이미 발송/구매한 주문에 환불이 들어온 건을 놓치지 않도록 모아 보여주는 용도).
+        ("refund_alert_checked_at", "TEXT"),
     ],
 }
 

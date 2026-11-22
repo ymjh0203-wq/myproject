@@ -287,8 +287,22 @@ def _render_dashboard() -> None:
     except Exception:  # noqa: BLE001
         pass
 
-    if stuck_ship or pending_return:
+    # 발송대기~구매확정 단계 주문에 '환불/취소 접수'가 들어온 건(최근 60일). 이미 발송/구매 후
+    # 환불이면 손실 위험이라 여기서 바로 눈에 띄게 알립니다. (자세히는 '환불알림' 화면)
+    refund_alert = 0
+    try:
+        refund_alert = claims_repository.count_refund_alerts(
+            [models.WORK_STATUS_READY_TO_SHIP, models.WORK_STATUS_SHIPPING,
+             models.WORK_STATUS_DELIVERED, models.WORK_STATUS_PURCHASE_CONFIRMED],
+            (today - timedelta(days=60)).isoformat(),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+    if stuck_ship or pending_return or refund_alert:
         bits = []
+        if refund_alert:
+            bits.append(f"💸 발송단계 환불/반품 **{refund_alert}건**")
         if stuck_ship:
             bits.append(f"🚚 배송중 30일+ **{stuck_ship}건**")
         if pending_return:
@@ -296,10 +310,20 @@ def _render_dashboard() -> None:
         st.warning("지금 봐야 할 것 — " + " · ".join(bits))
     else:
         st.success("지금 급히 봐야 할 막힌 주문은 없습니다. 👍")
-    if st.button("🔎 점검판 열기", key="home_go_inspection"):
-        st.session_state["current_view"] = "점검판"
-        st.query_params["view"] = "점검판"
-        st.rerun()
+    _btns = st.columns([1, 1, 3])
+    with _btns[0]:
+        if st.button("🔎 점검판 열기", key="home_go_inspection", width="stretch"):
+            st.session_state["current_view"] = "점검판"
+            st.query_params["view"] = "점검판"
+            st.rerun()
+    with _btns[1]:
+        if st.button(
+            f"💸 환불알림 열기{f' ({refund_alert})' if refund_alert else ''}",
+            key="home_go_refund", width="stretch",
+        ):
+            st.session_state["current_view"] = "환불알림"
+            st.query_params["view"] = "환불알림"
+            st.rerun()
 
     st.divider()
 

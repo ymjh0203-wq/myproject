@@ -216,6 +216,87 @@ def reconcile_absent_pending(
         connection.close()
 
 
+# ---------------- 환불/취소 알림 (이미 진행한 주문에 환불이 들어온 건 모아보기) ----------------
+# 쿠팡은 5만원 이하 취소/반품을 '자동환불'로 바로 승인해버려, 판매자가 모르고 지나치기 쉽습니다.
+# (특히 이미 배송지시/발송/구매확정한 주문이면 돈이 나간 손실 위험) 그래서 '발송대기~구매확정'
+# 단계의 주문에 취소/반품 접수가 있는 건을 한데 모아, 접수일과 함께 알림으로 보여줍니다.
+# '확인함'(refund_alert_checked_at)을 체크하면 목록에서 빠집니다.
+
+def _refund_alert_rows(stages: list, since_date, include_checked: bool) -> list:
+    stages = [s for s in (stages or []) if s]
+    if not stages:
+        return []
+    place = ",".join("?" for _ in stages)
+    where = [f"o.work_status IN ({place})"]
+    params = list(stages)
+    if not include_checked:
+        where.append("c.refund_alert_checked_at IS NULL")
+    if since_date:
+        where.append("c.requested_at >= ?")
+        params.append(str(since_date))
+    sql = f"""
+        SELECT c.id AS claim_id, c.claim_type, c.receipt_status, c.release_stop_status,
+               c.reason_category1, c.reason_category2, c.reason_detail,
+               c.requested_at, c.complete_confirm_date, c.refund_alert_checked_at,
+               c.market_order_id,
+               o.id AS order_id, o.work_status, o.market_name, o.settlement_amount, o.ordered_at,
+               ma.market_name AS market_account_name,
+               (SELECT oi.product_name FROM order_items oi
+                 WHERE oi.order_id = o.id ORDER BY oi.id LIMIT 1) AS product_name,
+               (SELECT SUM(oi.sales_amount) FROM order_items oi WHERE oi.order_id = o.id) AS sales_amount
+        FROM claims c
+        JOIN orders o ON o.market_order_id = c.market_order_id
+        LEFT JOIN market_accounts ma ON ma.id = c.market_account_id
+        WHERE {' AND '.join(where)}
+        ORDER BY c.requested_at DESC
+    """
+    connection = get_connection()
+    try:
+        rows = connection.execute(sql, tuple(params)).fetchall()
+    finally:
+        connection.close()
+    # 한 주문번호에 주문서가 둘 이상이면 클레임이 중복으로 조인됩니다 → claim_id 기준 1건만 유지.
+    out, seen = [], set()
+    for row in rows:
+        cid = row["claim_id"]
+        if cid in seen:
+            continue
+        seen.add(cid)
+        out.append(dict(row))
+    return out
+
+
+def list_refund_alerts(stages: list, since_date=None, include_checked: bool = False) -> list:
+    """진행 단계(stages)에 있는 주문 중 취소/반품 접수가 있는 건을 접수일 최신순으로 돌려줍니다.
+    include_checked=False면 '확인함' 체크된 건은 뺍니다. since_date(YYYY-MM-DD)면 그 이후 접수만."""
+    return _refund_alert_rows(stages, since_date, include_checked)
+
+
+def count_refund_alerts(stages: list, since_date=None) -> int:
+    """아직 '확인'하지 않은 환불/취소 알림 건수(진행 단계 주문 대상)를 돌려줍니다."""
+    return len(_refund_alert_rows(stages, since_date, include_checked=False))
+
+
+def mark_refund_alerts_checked(claim_ids: list, checked: bool = True) -> int:
+    """알림을 '확인함/해제'로 표시합니다. checked=True면 지금 시각 기록(목록에서 빠짐),
+    False면 비워 다시 보이게 합니다. 처리한 건수를 돌려줍니다."""
+    ids = [int(x) for x in (claim_ids or []) if x is not None]
+    if not ids:
+        return 0
+    value = _now() if checked else None
+    place = ",".join("?" for _ in ids)
+    connection = get_connection()
+    try:
+        connection.execute(
+            f"UPDATE claims SET refund_alert_checked_at = ?, last_updated_at = ? WHERE id IN ({place})",
+            (value, _now(), *ids),
+        )
+        connection.commit()
+        return len(ids)
+    finally:
+        connection.close()
+
+
 def list_claims(claim_type: str) -> list:
     """지정한 종류(CANCEL/RETURN)의 취소·반품 목록을 상점 이름과 함께 돌려줍니다."""
     connection = get_connection()
