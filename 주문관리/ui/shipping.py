@@ -336,6 +336,13 @@ def _render_invoice_change_scan(gr_orders: list, all_orders: list) -> None:
             f"조회 {res['scanned']}건 · GR있음 {res['with_gr']} · 경동송장없음 {res['no_invoice']} · "
             f"업체직송제외 {res.get('skipped_direct', 0)} · 오류 {res['errors']} → **변경 대상 {len(changes)}건**"
         )
+        if res.get("web_ok") is False:
+            st.warning(
+                "⚠️ 퀵스타 웹 조회가 안 돼 **배대지 API(분당 10회)로 하나씩 조회**했습니다(느림). "
+                "자동화 크롬 창이 로그인돼 있는지 확인하세요(로그인이 풀렸으면 창에서 다시 로그인)."
+            )
+        elif res.get("api_fallback"):
+            st.caption(f"웹 신청내역 1회 조회 + 웹에 없던 {res['api_fallback']}건만 API 보충")
         if res.get("error_samples"):
             with st.expander(f"오류 {res['errors']}건 보기"):
                 for s in res["error_samples"]:

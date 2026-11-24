@@ -259,14 +259,7 @@ def fill_uploaded_ledger(file_bytes: bytes, date_from=None, date_to=None, progre
     if data_rows:
         try:
             from integrations import quickstar_automation
-            if not quickstar_automation.is_ready():
-                quickstar_automation.start_daemon()
-                import time as _t
-                for _ in range(12):
-                    if quickstar_automation.is_ready():
-                        break
-                    _t.sleep(1)
-            if quickstar_automation.is_ready():
+            if quickstar_automation.ensure_ready():
                 _days = _ledger_window_days(ws, data_rows, col_date)
                 _listing = quickstar_automation.fetch_all_applications(days_back=_days)
                 if _listing.get("ok"):

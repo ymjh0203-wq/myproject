@@ -539,6 +539,26 @@ def start_daemon() -> None:
     )
 
 
+def ensure_ready(wait_sec: int = 25) -> bool:
+    """자동화 데몬이 READY가 되게 합니다. 꺼져 있으면(STOPPED 등) 저장된 로그인으로 자동으로 켜고
+    최대 wait_sec초 기다립니다. 로그인이 풀려 있으면(LOGIN_WAIT) 시간 안에 READY가 안 돼 False를
+    돌려줍니다 → 호출한 쪽이 기존 API 방식으로 폴백합니다. (비밀번호는 코드가 다루지 않음)
+    ★빠른 웹 조회(GR채움·송장입력·변경분 찾기·매출정리)가 데몬이 꺼져 있다는 이유로 조용히
+      느린 API 방식으로 떨어지지 않게, 웹 조회 전에 호출합니다."""
+    if is_ready():
+        return True
+    try:
+        start_daemon()
+    except Exception:  # noqa: BLE001
+        return False
+    deadline = time.time() + wait_sec
+    while time.time() < deadline:
+        if is_ready():
+            return True
+        time.sleep(1)
+    return is_ready()
+
+
 def send_command(cmd: dict, timeout: int = 45) -> dict:
     """데몬에 명령을 보내고 결과를 기다립니다."""
     import time as _t

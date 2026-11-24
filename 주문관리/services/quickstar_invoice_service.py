@@ -124,6 +124,7 @@ def fetch_tracking_for_orders(orders: list, progress=None) -> dict:
         web_map = None
         try:
             from integrations import quickstar_automation
+            quickstar_automation.ensure_ready()  # 데몬이 꺼져 있으면 자동으로 켜서 빠른 웹 조회 유지
             listing = quickstar_automation.fetch_all_applications(days_back=3)
             if listing.get("ok"):
                 web_map = {}
@@ -278,6 +279,8 @@ def scan_invoice_changes(orders: list, progress=None) -> dict:
         try:
             from integrations import quickstar_automation
             days = _window_days_for(orders)  # 배송중 최고령 주문까지 덮는 기간
+            # ★자동화 데몬이 꺼져 있으면 저장된 로그인으로 자동으로 켭니다(안 그러면 조용히 느린 API로 떨어짐).
+            quickstar_automation.ensure_ready()
             listing = quickstar_automation.fetch_all_applications(days_back=days)
             if listing.get("ok"):
                 web_large = {}
@@ -322,4 +325,7 @@ def scan_invoice_changes(orders: list, progress=None) -> dict:
         "errors": errors,
         "skipped_direct": skipped_direct,
         "error_samples": error_samples,
+        # 어느 경로로 조회했는지(화면에 표시): 웹 한 번 읽기 성공 여부 / API로 보충한 건수
+        "web_ok": web_large is not None,
+        "api_fallback": len(api_fallback),
     }
