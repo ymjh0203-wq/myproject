@@ -118,9 +118,20 @@ def sync_claims(claim_type: str, period_from=None, period_to=None) -> dict:
             except Exception:  # noqa: BLE001 (보정 실패해도 수집 자체는 성공 처리)
                 pass
 
+    # ★환불완료된 배송완료·구매확정 주문을 바로 '주문종료'로 정리 → 매출에서 자동으로 빠집니다.
+    #   (예전엔 홈 '전체 새로고침'을 눌러야만 정리돼, 환불된 건이 며칠씩 매출에 잡혀 있었음.
+    #    DB만 보는 가벼운 작업이라 취소/반품 수집(배경 알림 수집 포함) 때마다 같이 돌립니다.)
+    refund_closed = 0
+    try:
+        from repositories import order_repository
+        refund_closed = order_repository.close_refunded_final_orders()
+    except Exception:  # noqa: BLE001 (정리 실패해도 수집 자체는 성공 처리)
+        pass
+
     _mark_synced(f"claim:{claim_type}", total_fetched)
     result = _build_result(total_fetched, total_new, total_updated, errors)
     result["reconciled_count"] = total_reconciled
+    result["refund_closed_count"] = refund_closed
     return result
 
 

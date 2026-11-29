@@ -1504,6 +1504,7 @@ def order_has_completed_refund(order_id: int) -> bool:
             """
             SELECT 1 FROM claims
             WHERE claims.receipt_status = 'RETURNS_COMPLETED'
+              AND COALESCE(claims.complete_confirm_type, '') <> 'NOT_IN_COUPANG_LIST'
               AND claims.market_order_id = (SELECT market_order_id FROM orders WHERE id = ?)
             LIMIT 1
             """,
@@ -1530,6 +1531,9 @@ def close_refunded_final_orders() -> int:
             WHERE orders.work_status IN ({",".join("?" for _ in targets)})
               AND claims.claim_type IN ('RETURN', 'CANCEL')
               AND claims.receipt_status = 'RETURNS_COMPLETED'
+              -- 쿠팡 목록에서 사라져 앱이 '완료'로 표시한 건(NOT_IN_COUPANG_LIST)은 고객 철회라
+              -- 환불이 아님(정상 판매) → 빼지 않습니다. (실측 2026-11: 주문서가 배송완료로 살아있음)
+              AND COALESCE(claims.complete_confirm_type, '') <> 'NOT_IN_COUPANG_LIST'
             """,
             targets,
         ).fetchall()

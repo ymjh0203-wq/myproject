@@ -227,7 +227,9 @@ def _refund_alert_rows(stages: list, since_date, include_checked: bool) -> list:
     if not stages:
         return []
     place = ",".join("?" for _ in stages)
-    where = [f"o.work_status IN ({place})"]
+    # 쿠팡 목록에서 사라진 접수(NOT_IN_COUPANG_LIST)는 고객 철회라 환불이 아님 → 알림에서 제외.
+    where = [f"o.work_status IN ({place})",
+             "COALESCE(c.complete_confirm_type, '') <> 'NOT_IN_COUPANG_LIST'"]
     params = list(stages)
     if not include_checked:
         where.append("c.refund_alert_checked_at IS NULL")
