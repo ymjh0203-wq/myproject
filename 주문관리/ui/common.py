@@ -2737,6 +2737,9 @@ def render_claim_list(claim_type: str, title: str, empty_message: str,
                         f"{c.get('reason_category1') or '-'} · {(c.get('requested_at') or '')[:10]}")
 
             st.markdown(f"##### 🛑 출고중지요청 — 출고중지완료 처리 (진행 중 {len(stop_items)}건)")
+            _stale_msg = st.session_state.pop(f"{claim_type}_stop_stale_msg", None)
+            if _stale_msg:
+                st.warning(_stale_msg)
             st.caption(
                 "처리할 건을 고른 뒤 버튼을 누르면, **선택한 건만** 쿠팡에서 **실제로 출고중지완료** "
                 "처리됩니다(발송하지 않고 취소 확정). 기본은 전체 선택입니다."
@@ -2754,18 +2757,32 @@ def render_claim_list(claim_type: str, title: str, empty_message: str,
             ):
                 ok = 0
                 fails = []
+                stale = []  # 쿠팡에서 사라진(재접수로 번호 바뀐) 접수 → 자동 정리·재수집됨
                 with st.spinner(f"쿠팡에 출고중지완료 처리 중... ({len(picked)}건)"):
                     for rid in picked:
                         res = claims_sync_service.complete_release_stop(by_receipt[rid])
                         if res.get("succeeded"):
                             ok += 1
+                        elif res.get("stale"):
+                            stale.append(rid)
                         else:
                             fails.append(f"접수 {rid}: {res.get('message')}")
+                if stale and not fails:
+                    # 새 접수 건이 목록에 보이도록 새로고침하고, 안내는 새로고침 뒤에 보여줍니다.
+                    st.session_state[f"{claim_type}_stop_stale_msg"] = (
+                        (f"{ok}건 출고중지완료 처리됨. " if ok else "")
+                        + f"접수 {', '.join(stale)}은(는) 쿠팡에서 사라진 번호였습니다(고객이 취소를 다시 접수해 "
+                        "번호가 바뀜). 옛 건은 정리하고 취소/반품을 다시 수집했습니다 — "
+                        "**목록에 새로 뜬 접수 건으로 다시 처리**해주세요."
+                    )
+                    st.rerun()
                 if ok:
                     st.success(f"{ok}건 출고중지완료 처리됨")
+                if stale:
+                    st.warning(f"접수 {', '.join(stale)}: 쿠팡에서 사라진 번호(재접수) — 정리·재수집했습니다. 새 접수 건으로 다시 처리해주세요.")
                 if fails:
                     st.error("일부 실패:\n" + "\n".join(f"- {x}" for x in fails))
-                if ok and not fails:
+                if ok and not fails and not stale:
                     st.rerun()
             st.divider()
 

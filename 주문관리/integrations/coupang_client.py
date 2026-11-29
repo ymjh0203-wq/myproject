@@ -488,6 +488,31 @@ class CoupangClient:
             return ("status", (data[0].get("status") or "").upper())
         return ("error", "빈 응답")
 
+    def check_return_request(self, receipt_id) -> tuple:
+        """반품/취소 접수 단건이 쿠팡에 '지금도' 있는지 확인합니다(읽기 전용).
+        (GET .../v6/vendors/{vendorId}/returnRequests/{receiptId})
+        돌려주는 값(kind, detail):
+          - ("ok", data)       : 접수가 살아 있음(data에 receiptStatus·releaseStopStatus 등)
+          - ("missing", 메시지) : 쿠팡에 없음 — 고객이 철회 후 재접수해 접수번호가 바뀐 경우 등
+                                  (실측 2026-11: 400 "cannot find the Receipt by the given id")
+          - ("error", 메시지)   : 조회 자체 실패(일시 오류 등) → 판단 보류
+        """
+        if self.mode == "mock":
+            return ("ok", {})
+        self._check_credentials()
+        path = f"/v2/providers/openapi/apis/api/v6/vendors/{self.vendor_id}/returnRequests/{int(receipt_id)}"
+        try:
+            resp = self._request("GET", path, params={})
+        except CoupangApiError as error:
+            msg = str(error)
+            if "cannot find the Receipt" in msg or "doesn't belong to the vendorId" in msg:
+                return ("missing", msg)
+            return ("error", msg)
+        data = resp.get("data") if isinstance(resp, dict) else None
+        if isinstance(data, list):
+            data = data[0] if data else None
+        return ("ok", data or {})
+
     def stopped_shipment(self, receipt_id, cancel_count: int) -> dict:
         """출고중지완료 처리 — 미발송 취소요청을 '출고중지완료'로 확정합니다.
         (쿠팡 '출고중지완료 처리': PUT .../returnRequests/{receiptId}/stoppedShipment)

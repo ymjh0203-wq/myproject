@@ -7,7 +7,7 @@
 # ==========================================================
 
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from integrations.coupang_client import CoupangApiError, CoupangClient
 from repositories import claims_repository, exchange_repository, inquiry_repository, market_repository, settings_repository
@@ -137,6 +137,41 @@ def complete_release_stop(claim: dict) -> dict:
 
     cancel_count = order_repository.total_quantity_for_market_order(claim.get("market_order_id")) or 1
     client = _client_for_account(account)
+
+    # ★사전 확인: 이 접수가 쿠팡에 아직 있는지. 고객이 취소를 철회했다가 다시 접수하면 접수번호가
+    #   바뀌는데, 앱엔 옛 번호가 남아 있어 그대로 처리하면 쿠팡이 500(서버 오류)을 냅니다
+    #   (실측 2026-11-29: 1974336392 → 1974341612로 재접수). 사라진 번호면 처리하지 않고
+    #   옛 건을 정리 + 취소/반품을 다시 수집해 '새 접수 건'이 목록에 나오게 합니다.
+    try:
+        kind, _detail = client.check_return_request(claim["receipt_id"])
+    except Exception:  # noqa: BLE001 (확인 실패 시 기존처럼 바로 처리 시도)
+        kind = "error"
+    if kind == "missing":
+        try:
+            claims_repository.update_claim(
+                claim["id"], "RETURNS_COMPLETED",
+                claim.get("reason_category1"), claim.get("reason_category2"), claim.get("reason_detail"),
+                "NOT_IN_COUPANG_LIST", datetime.now().isoformat(timespec="seconds"),
+                claim.get("raw_response_json") or "{}",
+                release_stop_status="처리(소멸)",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            req = (claim.get("requested_at") or "")[:10]
+            pf = datetime.fromisoformat(req).date() - timedelta(days=1) if req else date.today() - timedelta(days=3)
+            sync_claims(claim.get("claim_type") or "RETURN", pf, date.today())
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "succeeded": False,
+            "stale": True,
+            "message": (
+                "이 접수번호는 쿠팡에서 사라졌습니다(고객이 취소를 다시 접수해 번호가 바뀐 경우). "
+                "옛 건은 정리하고 취소/반품을 다시 수집했으니, 목록에 새로 뜬 접수 건으로 다시 처리해주세요."
+            ),
+        }
+
     try:
         result = client.stopped_shipment(claim["receipt_id"], cancel_count)
     except CoupangApiError as error:
