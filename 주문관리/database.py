@@ -485,6 +485,20 @@ CREATE_TABLE_STATEMENTS = [
         updated_at TEXT
     )
     """,
+    """
+    -- 사업자(상점)별 월 순수익 기록. 사장님이 매출정리 후 직접 입력합니다.
+    -- 앱은 순수익률·월 합계·월별 누적만 계산합니다(값 자체는 입력값 그대로).
+    CREATE TABLE IF NOT EXISTS profit_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        month TEXT NOT NULL,                   -- 'YYYY-MM'
+        business_name TEXT NOT NULL,           -- 사업자(상점) 이름
+        total_sales INTEGER,                   -- 총매출(원)
+        net_profit INTEGER,                    -- 순수익(원)
+        memo TEXT,
+        updated_at TEXT,
+        UNIQUE (month, business_name)
+    )
+    """,
 ]
 
 

@@ -36,6 +36,7 @@ from ui import (
     monthly_sales,
     new_orders,
     order_search,
+    profit_records,
     purchase_confirmed,
     ready_to_ship,
     refund_alerts,
@@ -141,6 +142,7 @@ MENU_ITEMS = [
     ("문자 발송 이력", sms_log.render),
     ("월별 매출", monthly_sales.render),
     ("매출정리", sales_ledger.render),
+    ("순수익 정리", profit_records.render),
     ("타오바오 링크", taobao_links.render),
 ]
 
@@ -153,7 +155,7 @@ FLAT_STAGES = [
     "환불알림", "취소주문", "반품주문", "교환주문", "통합주문관리", "주문검색", "CS메모관리",
     "긴급/문의관리", "반품완료(환불완료)", "반품 보상관리",
 ]
-SETTINGS_ITEMS = ["월별 매출", "매출정리", "타오바오 링크", "쇼핑몰 계정", "일반 설정", "엑셀 양식", "문자 발송 이력"]
+SETTINGS_ITEMS = ["월별 매출", "매출정리", "순수익 정리", "타오바오 링크", "쇼핑몰 계정", "일반 설정", "엑셀 양식", "문자 발송 이력"]
 
 # 홈 화면의 색깔 줄 카드(주문·클레임 현황)에서 ?nav=화면이름 링크로 들어오면 그 화면으로 이동합니다.
 _nav_param = st.query_params.get("nav")
