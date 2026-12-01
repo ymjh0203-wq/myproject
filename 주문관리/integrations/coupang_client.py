@@ -799,13 +799,24 @@ class CoupangClient:
 
         items = []
         for item in raw.get("orderItems") or []:
+            # ★부분취소 반영: shippingCount는 '원래 주문수량', orderPrice는 그 전체 금액입니다.
+            #   고객이 일부만 취소하면 cancelCount(취소)·holdCountForCancel(환불대기)에 따로 오고
+            #   주문은 상품준비중으로 남습니다. 예전엔 이걸 안 빼서, 4개 중 1개 취소해도 수량 4·
+            #   금액 4개분으로 남아 발송수량·매출이 틀렸습니다. (실측 2026-12: 17104534072102,
+            #   shippingCount 4 / cancelCount 1 / orderPrice 88,800 = 22,200×4)
+            ordered = int(item.get("shippingCount") or 0)
+            canceled = int(item.get("cancelCount") or 0) + int(item.get("holdCountForCancel") or 0)
+            remaining = max(ordered - canceled, 0)
+            order_price = self._money_to_won(item.get("orderPrice"))
+            if canceled and ordered and order_price is not None:
+                order_price = int(round(order_price * remaining / ordered))
             items.append(
                 {
                     "market_item_id": str(item.get("vendorItemId") or ""),
                     "product_name": item.get("sellerProductName") or item.get("vendorItemName") or "",
                     "option_name": item.get("sellerProductItemName") or "",
-                    "quantity": item.get("shippingCount") or 0,
-                    "sales_amount": self._money_to_won(item.get("orderPrice")),
+                    "quantity": remaining,
+                    "sales_amount": order_price,
                     "seller_product_code": str(item.get("sellerProductId") or ""),
                     "seller_option_code": item.get("externalVendorSkuCode") or "",
                     "delivery_charge_type_name": item.get("deliveryChargeTypeName") or "",
