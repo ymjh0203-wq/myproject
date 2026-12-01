@@ -569,6 +569,36 @@ def _suppress_bg_on_click() -> None:
     common.arm_bg_rerun_suppression()
 
 
+def _auto_collect_on_enter(period_from) -> None:
+    """발송대기 화면에 '들어올 때'(F5 새로고침 또는 다른 탭에서 이동) 쿠팡에서 자동으로 다시 수집합니다.
+    ★예전엔 '수집하기'를 눌러야만 쿠팡 최신 상태가 반영돼, 고객이 취소한 주문이 발송대기에
+      그대로 남아 모르고 처리할 위험이 있었습니다. 진입할 때마다 백그라운드로 수집하고
+      취소·반품으로 사라진 주문은 정리(reconcile)합니다. (화면 안에서 버튼을 누를 때는 안 돌아
+      작업 중 화면이 깜빡이지 않습니다. 여러 창에서 연달아 들어와도 1분에 한 번만.)"""
+    from datetime import date, datetime, timedelta
+
+    from repositories import settings_repository
+    from services import collect_worker
+
+    if not st.session_state.get("_view_just_entered"):
+        return
+    if collect_worker.is_running("rts"):
+        return
+    last = settings_repository.get_setting("rts_autocollect_at")
+    if last:
+        try:
+            if datetime.fromisoformat(last) > datetime.now() - timedelta(minutes=1):
+                return
+        except ValueError:
+            pass
+    today = date.today()
+    started = collect_worker.start(
+        "rts", [models.WORK_STATUS_READY_TO_SHIP], min(period_from, today), today, reconcile=True,
+    )
+    if started:
+        settings_repository.set_setting("rts_autocollect_at", datetime.now().isoformat(timespec="seconds"))
+
+
 def render() -> None:
     st.header("발송대기")
 
@@ -626,6 +656,7 @@ def render() -> None:
     # 주문도 여기서 다시 수집하면 나타납니다.
     # ------------------------------------------------------
     period_from, period_to = common.render_period_picker("rts", "결제일시(시작)", "결제일시(종료)")
+    _auto_collect_on_enter(period_from)
     # 수집은 백그라운드로 돌아, 도중에 다른 메뉴로 옮겨도 취소되지 않고 끝까지 진행됩니다.
     # (발송대기만이 아니라 전 단계를 함께 최신화합니다.)
     common.render_background_collect(

@@ -300,4 +300,8 @@ if settings.is_auto_collect_enabled():
 common.run_pending_dialog()
 
 # ---- 현재 선택된 화면 그리기 ----
+# 이번 실행이 그 화면에 '새로 들어온' 것인지(F5 새로고침=새 세션, 또는 다른 탭에서 이동) 표시합니다.
+# 화면 안에서 버튼·체크를 눌러 다시 그려지는 실행과 구분해, 진입할 때만 자동 수집하는 데 씁니다.
+st.session_state["_view_just_entered"] = st.session_state.get("_prev_view") != current
+st.session_state["_prev_view"] = current
 VIEWS[current]()
