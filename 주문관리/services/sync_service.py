@@ -145,6 +145,15 @@ def _save_one_order(raw_order: dict, target_work_status: str, market_account_id:
 
     existing = order_repository.find_by_market_order(MARKET_NAME, market_order_id, shipment_box_id)
 
+    # ★전량취소 박스: 쿠팡이 상품준비중으로 남겨 둬도 품목이 전부 취소(남은 수량 0)면 보낼 게 없으므로
+    #   신규주문/발송대기로 살리지 않고 '주문종료'로 둡니다. (부분취소는 남은 수량으로 그대로 진행)
+    _items = raw_order.get("items") or []
+    fully_canceled = bool(_items) and all(
+        int(i.get("canceled_quantity") or 0) > 0 and int(i.get("quantity") or 0) == 0 for i in _items
+    )
+    if fully_canceled and target_work_status in (models.WORK_STATUS_NEW, models.WORK_STATUS_READY_TO_SHIP):
+        target_work_status = models.WORK_STATUS_CLOSED
+
     if existing:
         order_id = existing["id"]
         order_repository.update_order_from_market(
@@ -160,7 +169,13 @@ def _save_one_order(raw_order: dict, target_work_status: str, market_account_id:
             market_delivery_company_name=raw_order.get("market_delivery_company_name"),
             market_invoice_number=raw_order.get("market_invoice_number"),
         )
-        _maybe_advance_work_status(order_id, existing["work_status"], target_work_status)
+        if target_work_status == models.WORK_STATUS_CLOSED:
+            # 전량취소 박스: 신규/발송대기에 있으면 주문종료로(이미 종료면 그대로 — 되살리지 않음).
+            if existing["work_status"] in (models.WORK_STATUS_NEW, models.WORK_STATUS_READY_TO_SHIP):
+                order_repository.update_work_status(order_id, models.WORK_STATUS_CLOSED,
+                                                    changed_by="auto-fully-canceled")
+        else:
+            _maybe_advance_work_status(order_id, existing["work_status"], target_work_status)
         result = "updated"
     else:
         order_id = order_repository.insert_order(
@@ -321,6 +336,83 @@ COLLECTABLE_ORDER_STAGES = [
     models.WORK_STATUS_SHIPPING,
     models.WORK_STATUS_DELIVERED,
 ]
+
+
+def quick_reconcile_ready_to_ship() -> dict:
+    """발송대기 '빠른 실시간' 정리 — 발송대기 화면 새로고침용.
+    reconcile_active_orders는 계정마다 '모든 상태(배송완료까지) 90일치'를 받아와 느립니다(실측 87초).
+    여기서는 ① 쿠팡 '상품준비중(INSTRUCT)' 목록만 받아오고 ② DB엔 발송대기인데 그 목록에 '없는'
+    주문만 주문번호로 건별 조회해 판단합니다(보통 몇 건 → 수 초).
+      - 쿠팡이 뺐다(취소·반품, 400) → 주문종료
+      - 박스의 남은 수량 0(전량취소) → 주문종료
+      - 이미 다음 단계(배송지시 등) → 그 단계로 전진
+      - 조회 실패·박스 정보 없음 → 건드리지 않음(오판 방지)
+    반환: {status, closed_count, advanced_count, checked_count, error_message}"""
+    accounts = market_repository.list_market_accounts(platform=market_repository.PLATFORM_COUPANG)
+    order_rank = {ws: i for i, ws in enumerate(models.WORK_STATUS_LIST)}
+    closed = advanced = checked = 0
+    errors = []
+    for account in accounts or []:
+        active = order_repository.list_active_orders_for_account(
+            account["id"], [models.WORK_STATUS_READY_TO_SHIP])
+        if not active:
+            continue
+        dates = []
+        for o in active:
+            try:
+                dates.append(date.fromisoformat((o.get("ordered_at") or "")[:10]))
+            except (TypeError, ValueError):
+                pass
+        floor = date.today() - timedelta(days=90)
+        fetch_from = max(min(dates) - timedelta(days=2), floor) if dates else floor
+        client = _client_for_account(account)
+        try:
+            live = _fetch_statuses_with_retry(client, ["INSTRUCT"], fetch_from, date.today())
+        except CoupangApiError as error:
+            errors.append(f"[{account['market_name']}] {error}")
+            continue
+        live_boxes = {str(o["shipment_box_id"]) for o in live}
+
+        missing = {}
+        for o in active:
+            if str(o["shipment_box_id"]) not in live_boxes:
+                missing.setdefault(str(o["market_order_id"]), []).append(o)
+        for moid, orders in missing.items():
+            checked += 1
+            try:
+                kind, boxes = client.probe_order_boxes(moid)
+            except Exception as error:  # noqa: BLE001
+                errors.append(f"{moid}: {error}")
+                continue
+            if kind == "removed":
+                for o in orders:
+                    order_repository.update_work_status(o["id"], models.WORK_STATUS_CLOSED,
+                                                        changed_by="auto-rts-refresh")
+                    closed += 1
+            elif kind == "boxes":
+                for o in orders:
+                    info = boxes.get(str(o["shipment_box_id"]))
+                    if not info:
+                        continue  # 박스 정보 없음 → 보류
+                    status, remaining, canceled = info
+                    if remaining == 0 and canceled > 0:
+                        order_repository.update_work_status(o["id"], models.WORK_STATUS_CLOSED,
+                                                            changed_by="auto-rts-refresh")
+                        closed += 1
+                        continue
+                    target = models.map_market_status_to_work_status(status, o["work_status"])
+                    if order_rank.get(target, -1) > order_rank.get(o["work_status"], -1):
+                        order_repository.update_work_status(o["id"], target, changed_by="auto-rts-refresh")
+                        advanced += 1
+            else:
+                errors.append(f"{moid}: {boxes}")
+    return {
+        "status": "partial" if errors else "success",
+        "closed_count": closed,
+        "advanced_count": advanced,
+        "checked_count": checked,
+        "error_message": " / ".join(errors[:5]) if errors else None,
+    }
 
 
 def reconcile_active_orders(period_from=None, period_to=None) -> dict:

@@ -593,7 +593,7 @@ def _auto_collect_on_enter(period_from) -> None:
             pass
     today = date.today()
     started = collect_worker.start(
-        "rts", [models.WORK_STATUS_READY_TO_SHIP], min(period_from, today), today, reconcile=True,
+        "rts", [models.WORK_STATUS_READY_TO_SHIP], min(period_from, today), today, quick_rts=True,
     )
     if started:
         settings_repository.set_setting("rts_autocollect_at", datetime.now().isoformat(timespec="seconds"))

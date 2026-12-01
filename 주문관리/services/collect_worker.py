@@ -54,7 +54,8 @@ def any_running() -> bool:
 
 
 def start(key: str, stages: list, period_from, period_to, reconcile: bool = False,
-          advance_delivered: bool = False, advance_confirmed: bool = False) -> bool:
+          advance_delivered: bool = False, advance_confirmed: bool = False,
+          quick_rts: bool = False) -> bool:
     """
     이 키(단계)의 수집을 백그라운드로 시작합니다. 같은 키가 이미 돌고 있으면 False.
     다른 키는 서로 막지 않아, 여러 단계를 동시에 수집할 수 있습니다.
@@ -78,7 +79,7 @@ def start(key: str, stages: list, period_from, period_to, reconcile: bool = Fals
     thread = threading.Thread(
         target=_run,
         args=(key, list(stages), period_from, period_to, reconcile, advance_delivered,
-              advance_confirmed),
+              advance_confirmed, quick_rts),
         daemon=True,
     )
     thread.start()
@@ -122,7 +123,8 @@ def _finish(key: str, result: dict, error: str = None) -> None:
 
 
 def _run(key: str, stages: list, period_from, period_to, reconcile: bool,
-         advance_delivered: bool = False, advance_confirmed: bool = False) -> None:
+         advance_delivered: bool = False, advance_confirmed: bool = False,
+         quick_rts: bool = False) -> None:
     """
     지정한 단계(stages)만 순서대로 최신화합니다. sync_orders_for_stage가 단계별
     실시간 건수('쿠팡 기준 현재 N건')도 각자 저장하므로 배너도 함께 갱신됩니다.
@@ -132,7 +134,7 @@ def _run(key: str, stages: list, period_from, period_to, reconcile: bool,
     """
     try:
         total = (len(stages) + (1 if reconcile else 0) + (1 if advance_delivered else 0)
-                 + (1 if advance_confirmed else 0))
+                 + (1 if advance_confirmed else 0) + (1 if quick_rts else 0))
         done = 0
         new_c = updated_c = fetched_c = closed_c = advanced_c = 0
         errors = []
@@ -150,6 +152,19 @@ def _run(key: str, stages: list, period_from, period_to, reconcile: bool,
                 errors.append(f"[{stage}] {error}")
             done += 1
             _set_progress(key, done, total, stage)
+
+        if quick_rts:
+            # 발송대기 새로고침용 '빠른 실시간 정리'(목록에 없는 주문만 건별 확인 → 수 초).
+            try:
+                qr = sync_service.quick_reconcile_ready_to_ship()
+                closed_c += qr.get("closed_count", 0) or 0
+                advanced_c += qr.get("advanced_count", 0) or 0
+                if qr.get("error_message"):
+                    errors.append(qr["error_message"])
+            except Exception as error:  # noqa: BLE001
+                errors.append(str(error))
+            done += 1
+            _set_progress(key, done, total, "취소·발송 확인")
 
         if reconcile:
             try:

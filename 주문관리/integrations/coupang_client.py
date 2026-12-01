@@ -488,6 +488,38 @@ class CoupangClient:
             return ("status", (data[0].get("status") or "").upper())
         return ("error", "빈 응답")
 
+    def probe_order_boxes(self, market_order_id) -> tuple:
+        """주문번호 단건 조회로 '배송박스별' 현재 상태와 남은(취소 뺀) 수량을 확인합니다(읽기 전용).
+        (GET .../v4/vendors/{vendorId}/{orderId}/ordersheets)
+        돌려주는 값(kind, detail):
+          - ("removed", None) : 쿠팡이 취소·반품으로 뺀 주문(400 "취소 또는 반품 되었습니다")
+          - ("boxes", {shipmentBoxId: (상태, 남은수량, 취소수량)})
+          - ("error", 메시지) : 조회 실패/불확실 → 건드리면 안 됨"""
+        if self.mode == "mock":
+            return ("error", "mock 모드")
+        self._check_credentials()
+        path = f"/v2/providers/openapi/apis/api/v4/vendors/{self.vendor_id}/{int(market_order_id)}/ordersheets"
+        try:
+            resp = self._request("GET", path, params={})
+        except CoupangApiError as error:
+            msg = str(error)
+            if "취소 또는 반품" in msg:
+                return ("removed", None)
+            return ("error", msg)
+        data = resp.get("data") if isinstance(resp, dict) else None
+        if not isinstance(data, list) or not data:
+            return ("error", "빈 응답")
+        boxes = {}
+        for box in data:
+            remaining = canceled = 0
+            for it in box.get("orderItems") or []:
+                ordered = int(it.get("shippingCount") or 0)
+                c = int(it.get("cancelCount") or 0) + int(it.get("holdCountForCancel") or 0)
+                remaining += max(ordered - c, 0)
+                canceled += c
+            boxes[str(box.get("shipmentBoxId") or "")] = ((box.get("status") or "").upper(), remaining, canceled)
+        return ("boxes", boxes)
+
     def check_return_request(self, receipt_id) -> tuple:
         """반품/취소 접수 단건이 쿠팡에 '지금도' 있는지 확인합니다(읽기 전용).
         (GET .../v6/vendors/{vendorId}/returnRequests/{receiptId})
@@ -816,6 +848,7 @@ class CoupangClient:
                     "product_name": item.get("sellerProductName") or item.get("vendorItemName") or "",
                     "option_name": item.get("sellerProductItemName") or "",
                     "quantity": remaining,
+                    "canceled_quantity": canceled,  # 저장용 아님: '전량취소' 판단용(sync_service)
                     "sales_amount": order_price,
                     "seller_product_code": str(item.get("sellerProductId") or ""),
                     "seller_option_code": item.get("externalVendorSkuCode") or "",
