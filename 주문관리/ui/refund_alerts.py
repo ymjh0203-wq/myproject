@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 import models
+from integrations import quickstar_client
 from repositories import claims_repository
 
 # 경보 대상 단계: 발송대기(배송지시 직전)부터 구매확정까지. 신규주문·주문종료는 제외.
@@ -64,6 +65,116 @@ def _won(n):
         return "-"
 
 
+_STATE_CACHE_KEY = "ra_agency_states"   # {GR: {"label","can_stop","advice"}} — 이 세션에서 조회한 배대지 단계
+
+
+def _who(row: dict) -> str:
+    """환불을 누가 확정했는지(쿠팡 자동환불인지 내가 승인했는지)."""
+    if (row.get("receipt_status") or "") != "RETURNS_COMPLETED":
+        return "진행 중"
+    kind = (row.get("complete_confirm_type") or "").strip()
+    return {"CS_CONFIRM": "쿠팡 자동", "VENDOR_CONFIRM": "내가 승인"}.get(kind, kind or "완료")
+
+
+def _render_agency_section() -> None:
+    """배대지(퀵스타)에 접수한 주문의 환불을, 주문이 이미 '주문종료'로 넘어갔어도 모아서 보여줍니다."""
+    st.subheader("💸 배대지에 접수한 주문의 환불")
+    st.caption(
+        "쿠팡은 **5만원 이하는 반품접수 없이 바로 환불완료**로 처리하고, 앱은 그런 주문을 곧바로 '주문종료'로 "
+        "정리합니다. 그래서 따로 모아 보여드립니다. **배대지 단계가 '출고 전'이면 퀵스타에서 되돌릴 수 있습니다** — "
+        "'배대지 단계 조회'로 확인하세요. 새 건이 생기면 화면 맨 위에 알림(소리·윈도우 알림)도 뜹니다."
+    )
+    c = st.columns([2, 2, 2])
+    with c[0]:
+        days = st.selectbox("조회 기간(접수일)", [3, 7, 14, 30, 60], index=2,
+                            format_func=lambda d: f"최근 {d}일", key="ra_agency_days")
+    with c[1]:
+        show_checked = st.checkbox("확인한 것도 보기", value=False, key="ra_agency_checked")
+    with c[2]:
+        include_vendor = st.checkbox("내가 승인한 환불도 보기", value=False, key="ra_agency_vendor")
+    since = (date.today() - timedelta(days=days)).isoformat()
+
+    rows = claims_repository.list_agency_refunds(since, include_checked=show_checked, include_vendor=include_vendor)
+    if not rows:
+        st.success("확인할 배대지 환불이 없습니다. 👍")
+        return
+
+    states = st.session_state.setdefault(_STATE_CACHE_KEY, {})
+    pending_n = sum(1 for r in rows if not r.get("refund_alert_checked_at"))
+    if pending_n:
+        st.warning(f"⚠️ 배대지에 접수된 주문의 환불 **{pending_n}건**을 확인하세요.")
+
+    view = pd.DataFrame([{
+        "확인": bool(r.get("refund_alert_checked_at")),
+        "접수일": (r.get("requested_at") or "")[:16].replace("T", " "),
+        "종류": _TYPE_KO.get(r["claim_type"], r["claim_type"]),
+        "처리": _who(r),
+        "상점": r.get("market_account_name") or "",
+        "주문번호": str(r.get("market_order_id") or ""),
+        "GR신청번호": r.get("quickstar_order_no") or "",
+        "배대지 단계": (states.get(r.get("quickstar_order_no")) or {}).get("label", "(조회 전)"),
+        "상품": (r.get("product_name") or "")[:36],
+        "금액": _won(r.get("sales_amount")),
+        "사유": _reason(r),
+        "_claim_id": int(r["claim_id"]),
+    } for r in rows])
+
+    edited = st.data_editor(
+        view, hide_index=True, width="stretch",
+        key=f"ra_agency_editor_{len(states)}_{show_checked}_{include_vendor}_{days}",
+        column_config={
+            "_claim_id": None,
+            "확인": st.column_config.CheckboxColumn("확인", width="small"),
+        },
+        disabled=["접수일", "종류", "처리", "상점", "주문번호", "GR신청번호", "배대지 단계", "상품", "금액", "사유"],
+    )
+
+    b = st.columns([3, 2, 2, 3])
+    with b[0]:
+        if st.button("🔎 배대지 단계 조회 (표의 앞 10건)", key="ra_agency_query", width="stretch",
+                     help="퀵스타에 GR 신청번호로 조회합니다(읽기 전용, 분당 10회 제한이라 10건까지). 출고 전이면 되돌릴 수 있습니다."):
+            grs = []
+            for r in rows:
+                gr = r.get("quickstar_order_no")
+                if gr and gr not in grs:
+                    grs.append(gr)
+            with st.spinner(f"퀵스타에서 {min(len(grs), 10)}건 조회 중..."):
+                for gr in grs[:10]:
+                    try:
+                        data = (quickstar_client.fetch_application(gr) or {}).get("data") or {}
+                        states[gr] = quickstar_client.describe_application_state(data)
+                    except Exception as error:  # noqa: BLE001
+                        states[gr] = {"label": f"조회 실패({str(error)[:30]})", "can_stop": False, "advice": str(error)}
+            st.rerun()
+    with b[1]:
+        if st.button("✅ 체크한 항목 확인 처리", key="ra_agency_ack", type="primary", width="stretch"):
+            ids = [int(view.iloc[i]["_claim_id"]) for i in range(len(view))
+                   if bool(edited.iloc[i]["확인"]) and not bool(view.iloc[i]["확인"])]
+            if ids:
+                n = claims_repository.mark_refund_alerts_checked(ids, True)
+                st.session_state["ra_msg"] = f"배대지 환불 {n}건 확인 처리했습니다."
+                st.rerun()
+            else:
+                st.toast("먼저 '확인' 칸을 체크해주세요.")
+    with b[2]:
+        if not show_checked and st.button("전체 확인 처리", key="ra_agency_ack_all", width="stretch"):
+            n = claims_repository.mark_refund_alerts_checked([int(r["claim_id"]) for r in rows], True)
+            st.session_state["ra_msg"] = f"{n}건 모두 확인 처리했습니다."
+            st.rerun()
+
+    # 조회한 건은 '되돌릴 수 있는지'와 안내를 풀어서 보여줍니다.
+    shown = [(r, states.get(r.get("quickstar_order_no"))) for r in rows if states.get(r.get("quickstar_order_no"))]
+    if shown:
+        st.markdown("**배대지 단계 조회 결과**")
+        for r, stt in shown[:12]:
+            icon = "🟢" if stt.get("can_stop") else "🔴"
+            st.markdown(
+                f"{icon} `{r.get('quickstar_order_no')}` · {r.get('market_order_id')} · "
+                f"**{stt.get('label')}** — {stt.get('advice')}"
+            )
+    st.divider()
+
+
 def render() -> None:
     st.header("환불/취소 알림")
     st.caption(
@@ -86,6 +197,9 @@ def render() -> None:
     msg = st.session_state.pop("ra_msg", None)
     if msg:
         st.success(msg)
+
+    _render_agency_section()
+    st.subheader("진행 중인 주문의 환불·취소 (발송대기~구매확정)")
 
     rows = claims_repository.list_refund_alerts(ALERT_STAGES, since_date=since, include_checked=show_checked)
 

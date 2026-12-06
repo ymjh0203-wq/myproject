@@ -283,6 +283,35 @@ def submit_application(
     }
 
 
+def describe_application_state(data: dict) -> dict:
+    """배대지 신청서 조회 결과(data)를 '지금 되돌릴 수 있나' 관점의 쉬운 말로 풀어줍니다.
+    돌려주는 값: {"label": 단계 이름, "can_stop": 아직 막을 여지가 있는지(bool), "advice": 안내}
+    근거(docs/quickstar_api.md): orderState 빈값=입고대기/입고완료, 303 무게측정, 304 결제대기, 305 결제확인중,
+    306 출고준비, 307 출고완료, '_peki'=폐기. inday(입고일)·outday(출고일)·pending(1=출고보류)."""
+    data = data or {}
+    state = str(data.get("orderState") or "").strip()
+    inday = str(data.get("inday") or "").strip()
+    outday = str(data.get("outday") or "").strip()
+    held = str(data.get("pending") or "") == "1"
+    suffix = " · 출고보류 중" if held else ""
+    if "peki" in state:
+        return {"label": "폐기됨" + suffix, "can_stop": False, "advice": "이미 배대지에서 폐기된 신청서입니다."}
+    if state == "307" or outday:
+        return {"label": f"출고완료({outday[:10]})" + suffix, "can_stop": False,
+                "advice": "배대지에서 이미 출발했습니다. 되돌리기 어렵습니다(도착 후 처리·반송 여부는 별도 확인)."}
+    if state == "306":
+        return {"label": "출고준비" + suffix, "can_stop": True,
+                "advice": "곧 출고됩니다. 지금 퀵스타에 '출고 보류'를 요청하세요."}
+    if state in ("303", "304", "305"):
+        return {"label": {"303": "무게측정", "304": "결제대기", "305": "결제확인중"}[state] + suffix, "can_stop": True,
+                "advice": "아직 출고 전입니다. 퀵스타에 출고 보류·취소를 요청할 수 있습니다."}
+    if inday:
+        return {"label": f"입고완료·출고 전({inday[:10]})" + suffix, "can_stop": True,
+                "advice": "배대지에 물건이 입고됐지만 아직 출고 전입니다. 퀵스타에 출고 보류를 요청하세요."}
+    return {"label": "입고대기" + suffix, "can_stop": True,
+            "advice": "물건이 아직 배대지에 도착 전입니다. 신청서 폐기로 되돌릴 수 있습니다."}
+
+
 def fetch_application(order_no: str) -> dict:
     """
     접수한 신청서를 조회합니다 (읽기 전용).

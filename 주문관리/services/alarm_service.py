@@ -32,6 +32,9 @@ ALARM_TYPES = [
     ("cancel", "취소요청", "취소주문"),
     ("return", "반품요청", "반품주문"),
     ("cs", "CS문의", "긴급/문의관리"),
+    # 배대지(퀵스타)에 접수한 주문이 쿠팡에서 '자동 환불 완료'된 건. 5만원 이하는 반품접수 없이 바로
+    # 환불완료(RETURNS_COMPLETED, 쿠팡 자동확정)로 들어와 위 취소/반품 알림에는 안 잡히므로 따로 알립니다.
+    ("refund_agency", "💸 환불완료(배대지 확인)", "환불알림"),
 ]
 ALARM_KEYS = [t[0] for t in ALARM_TYPES]
 ALARM_LABELS = {t[0]: t[1] for t in ALARM_TYPES}
@@ -146,6 +149,17 @@ def _count_for_key(key: str, base: str) -> int:
             "AND (claim_type = 'CANCEL' OR (claim_type = 'RETURN' AND receipt_status LIKE 'RELEASE_STOP%'))",
             (base,),
         )
+    if key == "refund_agency":
+        # 배대지 GR이 있는 주문에 'base 이후 새로 수집된' 환불완료(쿠팡 자동확정 등). 판매자가 직접 승인한
+        # 환불(VENDOR_CONFIRM)과 철회(NOT_IN_COUPANG_LIST)는 제외 — 이미 알고 있거나 환불이 아님.
+        return _count(
+            "SELECT COUNT(DISTINCT c.id) FROM claims c JOIN orders o ON o.market_order_id = c.market_order_id "
+            "WHERE c.first_collected_at > ? AND c.receipt_status = 'RETURNS_COMPLETED' "
+            "AND COALESCE(c.complete_confirm_type, '') NOT IN ('VENDOR_CONFIRM', 'NOT_IN_COUPANG_LIST') "
+            "AND COALESCE(o.market_name, 'coupang') = 'coupang' "
+            "AND COALESCE(o.quickstar_order_no, '') <> ''",
+            (base,),
+        )
     if key == "cs":
         # CS문의: '답변이 필요한' 것만 셉니다(완료·답변완료 제외 → 알람이 과하게 안 뜨게).
         #   - 상품문의: 미답변(answered=0)
@@ -233,7 +247,9 @@ def _maybe_toast_new_arrivals() -> None:
         delta = _count_for_key(key, base)
         if delta > 0 and is_win_toast_enabled():
             # 종류별로 각각 알림 → 제목이 '신규주문'/'반품요청'처럼 종류 그대로 보입니다.
-            notify_windows_toast(ALARM_LABELS[key], f"{delta}건 들어왔습니다", sound=True)
+            body = (f"{delta}건 — 쿠팡이 자동 환불함. 배대지(퀵스타)에서 되돌릴 수 있는지 확인하세요"
+                    if key == "refund_agency" else f"{delta}건 들어왔습니다")
+            notify_windows_toast(ALARM_LABELS[key], body, sound=True)
         # 알렸든 아니든 기준시각을 지금으로 옮겨, 이 건들이 다음에 또 안 울리게 합니다.
         settings_repository.set_setting(base_key, now)
 

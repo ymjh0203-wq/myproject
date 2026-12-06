@@ -3027,7 +3027,15 @@ def _alarm_bar_fragment() -> None:
     )
 
     # 종류별 '보기' 버튼은 아래 탭(반품주문·CS메모관리 등)과 기능이 겹쳐서 없앴습니다.
-    # 여기서는 알림을 지우는 '모두 확인'만 둡니다.
+    # 단, 배대지 환불 알림은 확인할 정보(GR·배대지 단계)가 따로 있어 바로 가는 버튼을 둡니다.
+    if counts.get("refund_agency", 0) > 0:
+        if st.button("💸 배대지 환불 확인하러 가기", key="alarm_go_refund_agency", type="primary", width="stretch"):
+            alarm_service.acknowledge(["refund_agency"])
+            st.session_state["current_view"] = "환불알림"
+            st.query_params["view"] = "환불알림"
+            st.session_state["_alarm_total_seen"] = 0
+            st.rerun(scope="app")
+    # 여기서는 알림을 지우는 '모두 확인'을 둡니다.
     if st.button("모두 확인", key="alarm_ack_all", width="stretch"):
         alarm_service.acknowledge()
         st.session_state["_alarm_total_seen"] = 0

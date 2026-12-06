@@ -268,6 +268,55 @@ def _refund_alert_rows(stages: list, since_date, include_checked: bool) -> list:
     return out
 
 
+def list_agency_refunds(since_date=None, include_checked: bool = False, include_vendor: bool = False) -> list:
+    """★배대지(퀵스타)에 접수(GR 있음)한 쿠팡 주문에 걸린 취소·반품을 접수일 최신순으로 돌려줍니다.
+    주문이 이미 '주문종료'로 넘어갔어도 포함합니다(5만원 이하 자동환불은 완료와 동시에 주문종료로 정리돼
+    진행 단계 기준 목록에는 안 보이기 때문). 철회(NOT_IN_COUPANG_LIST)는 환불이 아니라 제외.
+    include_vendor=False면 판매자가 직접 승인한 환불(VENDOR_CONFIRM)은 뺍니다(이미 알고 있음).
+    각 줄에: claim_id, claim_type, receipt_status, complete_confirm_type, requested_at, reason_*,
+            market_order_id, work_status, quickstar_order_no, quickstar_invoice, product_name, sales_amount,
+            market_account_name, refund_alert_checked_at"""
+    where = [
+        "COALESCE(c.complete_confirm_type, '') <> 'NOT_IN_COUPANG_LIST'",
+        "COALESCE(o.market_name, 'coupang') = 'coupang'",
+        "COALESCE(o.quickstar_order_no, '') <> ''",
+    ]
+    params = []
+    if not include_vendor:
+        where.append("COALESCE(c.complete_confirm_type, '') <> 'VENDOR_CONFIRM'")
+    if not include_checked:
+        where.append("c.refund_alert_checked_at IS NULL")
+    if since_date:
+        where.append("c.requested_at >= ?")
+        params.append(str(since_date))
+    sql = f"""
+        SELECT c.id AS claim_id, c.claim_type, c.receipt_status, c.complete_confirm_type, c.requested_at,
+               c.reason_category1, c.reason_category2, c.reason_detail, c.refund_alert_checked_at,
+               c.market_order_id,
+               o.work_status, o.quickstar_order_no, o.quickstar_invoice, o.invoice_number,
+               ma.market_name AS market_account_name,
+               (SELECT oi.product_name FROM order_items oi WHERE oi.order_id = o.id ORDER BY oi.id LIMIT 1) AS product_name,
+               (SELECT SUM(oi.sales_amount) FROM order_items oi WHERE oi.order_id = o.id) AS sales_amount
+        FROM claims c
+        JOIN orders o ON o.market_order_id = c.market_order_id
+        LEFT JOIN market_accounts ma ON ma.id = c.market_account_id
+        WHERE {' AND '.join(where)}
+        ORDER BY c.requested_at DESC
+    """
+    connection = get_connection()
+    try:
+        rows = connection.execute(sql, tuple(params)).fetchall()
+    finally:
+        connection.close()
+    out, seen = [], set()
+    for row in rows:  # 한 주문번호에 박스가 여럿이면 같은 클레임이 중복 조인 → claim_id당 1건
+        if row["claim_id"] in seen:
+            continue
+        seen.add(row["claim_id"])
+        out.append(dict(row))
+    return out
+
+
 def list_refund_alerts(stages: list, since_date=None, include_checked: bool = False) -> list:
     """진행 단계(stages)에 있는 주문 중 취소/반품 접수가 있는 건을 접수일 최신순으로 돌려줍니다.
     include_checked=False면 '확인함' 체크된 건은 뺍니다. since_date(YYYY-MM-DD)면 그 이후 접수만."""
