@@ -407,8 +407,16 @@ def _item_link_info(item: dict) -> dict:
     }
 
 
-def _product_urls(items: list) -> list:
-    """주문에 담긴 상품들의 쿠팡 상품 페이지 주소 목록(중복 제외)을 돌려줍니다."""
+def _is_coupang_market(market_name) -> bool:
+    """쿠팡 주문인지(market_name이 비어 있는 옛 데이터는 쿠팡). 쿠팡 상품 주소·번호는 쿠팡 주문에만 만듭니다."""
+    return (market_name or "coupang") == "coupang"
+
+
+def _product_urls(items: list, market_name: str = None) -> list:
+    """주문에 담긴 상품들의 쿠팡 상품 페이지 주소 목록(중복 제외)을 돌려줍니다.
+    ★토스·테무 등 쿠팡 외 주문은 상품 ID가 쿠팡과 달라 엉뚱한 쿠팡 주소가 되므로 만들지 않습니다."""
+    if not _is_coupang_market(market_name):
+        return []
     urls = []
     for item in items:
         url = _item_link_info(item)["url"]
@@ -417,11 +425,13 @@ def _product_urls(items: list) -> list:
     return urls
 
 
-def _coupang_product_codes(items: list) -> str:
+def _coupang_product_codes(items: list, market_name: str = None) -> str:
     """
     쿠팡 상품 페이지에 표시되는 "쿠팡상품번호"(productId - itemId)들을 이어붙입니다.
-    아직 조회 전이면 "-"를 돌려줍니다.
+    아직 조회 전이면 "-"를 돌려줍니다. (쿠팡 외 주문은 해당 없음 → "-")
     """
+    if not _is_coupang_market(market_name):
+        return "-"
     codes = []
     for item in items:
         code = _item_link_info(item)["코드표시"]
@@ -1377,7 +1387,7 @@ def build_full_row(order: dict, row_no: int, reveal: bool = False) -> dict:
         "상품번호": format_item_ids(items),
         # 쿠팡상품번호: 쿠팡 상품 페이지 맨 아래에 보이는 "쿠팡상품번호"(productId - itemId).
         # 상세보기를 한 번 열면 조회·저장되어 여기에 채워집니다.
-        "쿠팡상품번호": _coupang_product_codes(items),
+        "쿠팡상품번호": _coupang_product_codes(items, order.get("market_name")),
         "상품명": format_items(items),
         "선택사항": format_options(items),
         "수량": format_quantity(items),
@@ -1420,7 +1430,7 @@ def build_full_row(order: dict, row_no: int, reveal: bool = False) -> dict:
         "인터파크 공급계약번호": "-",
         "배송번호": order["shipment_box_id"] or "-",
         "주문자ID": "-",
-        "상품URL": " , ".join(_product_urls(items)) or "-",
+        "상품URL": " , ".join(_product_urls(items, order.get("market_name"))) or "-",
         "판매자상품코드": _format_item_field(items, "seller_product_code"),
         "판매자옵션코드": _format_item_field(items, "seller_option_code"),
         "쇼핑몰계정고유번호": "-",
@@ -1688,7 +1698,12 @@ def render_full_detail(order: dict, reveal: bool, with_cs_memo: bool = True) -> 
     st.subheader("상세내역")
 
     items = order.get("items") or []
-    link_infos = [_item_link_info(item) for item in items if item.get("market_item_id")]
+    _is_coupang = _is_coupang_market(order.get("market_name"))
+    # 쿠팡 주문만 쿠팡 상품 페이지 링크를 만듭니다(토스·테무는 상품 ID 체계가 달라 엉뚱한 쿠팡 주소가 됨).
+    link_infos = [_item_link_info(item) for item in items if item.get("market_item_id")] if _is_coupang else []
+    if not _is_coupang:
+        _label = MARKET_DISPLAY_NAME.get(order.get("market_name"), order.get("market_name"))
+        st.caption(f"{_label} 주문 — 쿠팡 상품 페이지 링크는 쓰지 않습니다.")
 
     # 쿠팡 상품 페이지를 "크롬으로" 여는 버튼을 눈에 띄게 위쪽에 둡니다.
     # (인앱 브라우저가 아니라 사용자 컴퓨터의 크롬 창으로 열립니다)
@@ -1713,7 +1728,8 @@ def render_full_detail(order: dict, reveal: bool, with_cs_memo: bool = True) -> 
             st.caption(f"쿠팡상품번호: {info['코드표시']}")
 
     # 상품별 타오바오 구매 링크(판매자상품코드 기준). 한 번 저장하면 그 상품의 모든 주문에서 바로 이동.
-    render_taobao_link_section(order)
+    if not models.is_domestic_market(order.get("market_name")):  # 타오바오 구매 링크는 해외구매대행(쿠팡)용
+        render_taobao_link_section(order)
 
     if with_cs_memo:
         render_cs_memo_editor(order)
