@@ -629,7 +629,9 @@ _APP_LIST_PARSE_JS = r"""
     const itre = /수량\s*([\d,]+)\s*단가\s*([\d.]+)\s*CNY/g;
     while ((mm = itre.exec(seg))) { kinds++; tcnt += parseInt(mm[1].replace(/,/g, "")) || 0; unit += parseFloat(mm[2]) || 0; }
     const sm = seg.match(/[\d.]+\s*kg\s*([\d,]+)\s*KRW/);
-    out.push({ gr: idxs[i].gr, name: name, invoice: inv, large: large,
+    // 신청서 단계(실측: GR번호 바로 뒤에 붙는 글자). 출고 전인지 판단하는 데 씁니다.
+    const stm = seg.match(/^GR\d+\s+(입고대기|입고완료|무게측정|결제대기|결제확인중|출고준비|출고보류|출고완료|폐기[^\s]*)/);
+    out.push({ gr: idxs[i].gr, name: name, invoice: inv, large: large, state: stm ? stm[1] : "",
                unit: kinds ? Math.round(unit * 100) / 100 : null,
                ship: sm ? (parseInt(sm[1].replace(/,/g, "")) || null) : null,
                tcnt: tcnt, kinds: kinds });
@@ -675,7 +677,9 @@ _APP_LIST_PARSE_JS_FULL = r"""
     const itre = /수량\s*([\d,]+)\s*단가\s*([\d.]+)\s*CNY/g;
     while ((mm = itre.exec(seg))) { kinds++; tcnt += parseInt(mm[1].replace(/,/g, "")) || 0; unit += parseFloat(mm[2]) || 0; }
     const sm = seg.match(/[\d.]+\s*kg\s*([\d,]+)\s*KRW/);
-    out.push({ gr: idxs[i].gr, name: name, invoice: inv, large: large,
+    // 신청서 단계(실측: GR번호 바로 뒤에 붙는 글자). 출고 전인지 판단하는 데 씁니다.
+    const stm = seg.match(/^GR\d+\s+(입고대기|입고완료|무게측정|결제대기|결제확인중|출고준비|출고보류|출고완료|폐기[^\s]*)/);
+    out.push({ gr: idxs[i].gr, name: name, invoice: inv, large: large, state: stm ? stm[1] : "",
                unit: kinds ? Math.round(unit * 100) / 100 : null,
                ship: sm ? (parseInt(sm[1].replace(/,/g, "")) || null) : null,
                tcnt: tcnt, kinds: kinds });
@@ -916,3 +920,98 @@ if __name__ == "__main__":
         print(dump_form())
     else:
         print("usage: python -m integrations.quickstar_automation [login|check|dump]")
+
+
+# ------------------------------------------------------
+# 출고보류 (퀵스타 신청 목록 화면의 'GR별 출고보류' 체크박스와 같은 요청)
+# ------------------------------------------------------
+# 실측(2026-12): 목록 화면에 GR마다 #stay_ck_{GR} 체크박스가 있고, 체크하면 페이지가
+#   POST /elpisaction/action_mypage.php?mode=group&type=stay_type (gr_code_val, gr_output_stay_type=1, gr_mb_id_val)
+# 를 보냅니다(해제는 gr_output_stay_type 빈 값). 안내문: '출고보류가 되어 있어도 입고 뒤 포장은 진행되고 출고만
+# 안 된다'. (공식 API의 pending 수정은 입고대기(301)일 때만 가능해 웹 화면 방식을 씁니다.)
+# 날짜지정 팝업(보류 기한)은 쓰지 않아 해제할 때까지 보류됩니다.
+
+# 아직 출고 전인 단계(이 단계일 때만 보류를 겁니다). 출고완료·폐기는 제외.
+PRE_SHIP_STATES = ("입고대기", "입고완료", "무게측정", "결제대기", "결제확인중", "출고준비")
+
+
+def _gr_list_url(gr: str, user_id: str) -> str:
+    sdate = (date.today() - timedelta(days=400)).isoformat()
+    return (
+        "https://quickstar.co.kr/mypage/service_list.php?"
+        f"mb_id={user_id}&or_de_no=&state=&type=ship&acc_sel=&dtype=add&sdate={sdate}&edate={date.today().isoformat()}"
+        f"&gr_unipass_result=&gr_tr_no=&gr_fltno=&gr_fltno2=&find=or_gr_code&value={gr}&pageblock=100"
+    )
+
+
+def _read_gr_row_js(gr: str) -> str:
+    return (
+        "() => { const gr = %s; const box = document.getElementById('stay_ck_' + gr);"
+        " const txt = document.body.innerText; const i = txt.indexOf(gr);"
+        " const seg = i >= 0 ? txt.slice(i, i + 40) : '';"
+        " const st = ['입고대기','입고완료','무게측정','결제대기','결제확인중','출고준비','출고완료'].find(s => seg.includes(s)) || '';"
+        " return {found: !!box, held: box ? box.checked : null, state: st, seg: seg.replace(/\\s+/g,' ')}; }"
+    ) % json.dumps(gr)
+
+
+def read_output_hold(gr: str, user_id: str = None) -> dict:
+    """GR 한 건의 현재 단계와 출고보류 여부를 웹 화면에서 읽습니다(읽기 전용).
+    돌려주는 값: {ok, found, held, state, msg}"""
+    import config as _config
+    user_id = user_id or _config.QUICKSTAR_USER_ID
+    if not ensure_ready():
+        return {"ok": False, "msg": "퀵스타 자동화가 준비되지 않았습니다(로그인 필요)."}
+    nav = send_command({"action": "nav", "url": _gr_list_url(gr, user_id), "wait": "load", "settle": 1.5}, timeout=45)
+    if not nav.get("ok"):
+        return {"ok": False, "msg": nav.get("msg", "퀵스타 이동 실패")}
+    if "login.php" in (nav.get("url") or ""):
+        return {"ok": False, "need_login": True, "msg": "퀵스타 로그인이 풀렸습니다. 자동화 창에서 다시 로그인해주세요."}
+    for _ in range(6):  # 목록이 늦게 그려질 수 있어 잠깐 폴링
+        res = (send_command({"action": "eval", "js": _read_gr_row_js(gr)}, timeout=30) or {}).get("result") or {}
+        if res.get("found"):
+            return {"ok": True, "found": True, "held": bool(res.get("held")), "state": res.get("state") or "", "msg": ""}
+        time.sleep(1)
+    return {"ok": True, "found": False, "held": None, "state": "", "msg": "퀵스타 목록에서 이 GR을 찾지 못했습니다."}
+
+
+def set_output_hold(gr: str, hold: bool = True, user_id: str = None) -> dict:
+    """GR 신청서의 출고보류를 켜거나(hold=True) 끕니다. ★걸 때는 먼저 화면에서 '출고 전' 단계인지 확인해,
+    출고완료·폐기 등에는 보내지 않습니다. 요청 뒤에는 화면을 다시 읽어 실제로 바뀌었는지 확인합니다.
+    돌려주는 값: {ok, action: 'held'|'released'|'already'|'skipped'|'failed', state, msg}"""
+    import config as _config
+    user_id = user_id or _config.QUICKSTAR_USER_ID
+    before = read_output_hold(gr, user_id)
+    if not before.get("ok") or not before.get("found"):
+        return {"ok": False, "action": "failed", "state": "", "msg": before.get("msg") or "GR을 찾지 못했습니다."}
+    state = before["state"]
+    if hold:
+        if before["held"]:
+            return {"ok": True, "action": "already", "state": state, "msg": "이미 출고보류 중입니다."}
+        if state not in PRE_SHIP_STATES:
+            return {"ok": True, "action": "skipped", "state": state,
+                    "msg": f"출고 전 단계가 아니라 보류를 걸지 않았습니다(현재: {state or '알 수 없음'})."}
+    else:
+        if not before["held"]:
+            return {"ok": True, "action": "already", "state": state, "msg": "이미 출고보류가 아닙니다."}
+
+    post_js = (
+        "async () => { const gr = %s; const on = %s; const box = document.getElementById('stay_ck_' + gr);"
+        " if (!box) return {ok: false, msg: 'checkbox 없음'};"
+        " const f = document.querySelector('form[name=\"ntform55\"]');"
+        " f.querySelector('[name=\"gr_code_val\"]').value = gr;"
+        " f.querySelector('[name=\"gr_output_stay_type\"]').value = on ? (box.value || '1') : '';"
+        " const r = await fetch(f.getAttribute('action'), {method: 'POST', credentials: 'include',"
+        "   headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'},"
+        "   body: new URLSearchParams(new FormData(f)).toString()});"
+        " return {ok: r.ok, status: r.status}; }"
+    ) % (json.dumps(gr), "true" if hold else "false")
+    res = (send_command({"action": "eval", "js": post_js}, timeout=45) or {}).get("result") or {}
+    if not res.get("ok"):
+        return {"ok": False, "action": "failed", "state": state, "msg": f"퀵스타 요청 실패({res.get('status') or res.get('msg')})"}
+    time.sleep(1.0)
+    after = read_output_hold(gr, user_id)  # 화면을 다시 읽어 실제 반영 확인
+    if after.get("ok") and after.get("found") and bool(after["held"]) == bool(hold):
+        return {"ok": True, "action": "held" if hold else "released", "state": after["state"] or state,
+                "msg": "출고보류를 걸었습니다." if hold else "출고보류를 해제했습니다."}
+    return {"ok": False, "action": "failed", "state": state,
+            "msg": "요청은 보냈지만 퀵스타 화면에서 반영이 확인되지 않았습니다. 퀵스타에서 직접 확인해주세요."}

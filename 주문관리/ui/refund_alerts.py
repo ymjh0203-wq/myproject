@@ -16,8 +16,9 @@ import pandas as pd
 import streamlit as st
 
 import models
-from integrations import quickstar_client
+from integrations import quickstar_automation, quickstar_client
 from repositories import claims_repository
+from ui import common
 
 # 경보 대상 단계: 발송대기(배송지시 직전)부터 구매확정까지. 신규주문·주문종료는 제외.
 ALERT_STAGES = [
@@ -76,6 +77,93 @@ def _who(row: dict) -> str:
     return {"CS_CONFIRM": "쿠팡 자동", "VENDOR_CONFIRM": "내가 승인"}.get(kind, kind or "완료")
 
 
+_HOLD_PLAN_KEY = "ra_hold_plan"      # 출고 전인 환불 건 후보 [{gr, order, state, when, who}]
+_HOLD_RESULT_KEY = "ra_hold_result"  # 방금 보류를 건 결과 [{gr, order, action, msg}]
+_HELD_KEY = "ra_held"                # 이 화면에서 보류를 건 GR(해제 버튼용)
+
+
+def _render_hold_block(rows: list, states: dict) -> None:
+    """환불된 주문이 아직 배대지 '출고 전'이면 퀵스타의 '출고보류'를 걸어줍니다(확인 후 실행)."""
+    st.markdown("**⏸ 배대지 출고보류**")
+    st.caption(
+        "환불 완료된 주문이 아직 **배대지에서 출고 전**(입고대기·입고완료 등)이면 퀵스타 '출고보류'를 걸어 "
+        "출고를 막습니다. 보류해도 입고 뒤 포장은 진행되고 **출고만 멈추며**, 아래 '해제' 버튼이나 퀵스타에서 풀 수 있습니다. "
+        "(먼저 '출고 전인 건 찾기'로 목록을 확인한 뒤 직접 확정합니다)"
+    )
+
+    result = st.session_state.pop(_HOLD_RESULT_KEY, None)
+    if result:
+        for item in result:
+            icon = {"held": "✅", "already": "✅", "released": "↩️"}.get(item["action"], "⚠️")
+            st.markdown(f"{icon} `{item['gr']}` · {item['order']} — {item['msg']}")
+
+    if st.button("🔎 출고 전인 건 찾기", key="ra_hold_find", width="stretch",
+                 help="퀵스타 신청 목록(최근 40일)을 한 번에 읽어, 환불 완료된 주문 중 출고 전인 건을 찾습니다(약 30~40초, 읽기 전용)."):
+        with common.suppress_bg_rerun():
+            with st.spinner("퀵스타 신청 목록을 읽는 중입니다 (약 30~40초)..."):
+                listing = quickstar_automation.fetch_all_applications(days_back=40)
+        if not listing.get("ok"):
+            st.error(listing.get("msg") or "퀵스타 신청 목록을 읽지 못했습니다. 자동화 창 로그인을 확인해주세요.")
+            return
+        state_by_gr = {a["gr"]: (a.get("state") or "") for a in (listing.get("rows") or [])}
+        targets = []
+        # 후보는 화면 필터(내가 승인한 환불 숨김 등)와 무관하게, 최근 40일의 '아직 확인 안 한 완료 환불' 전체에서 찾습니다
+        # (내가 승인한 환불도 배대지 출고 전이면 막아야 하므로 포함).
+        _cand = claims_repository.list_agency_refunds(
+            (date.today() - timedelta(days=40)).isoformat(), include_checked=False, include_vendor=True)
+        for r in _cand:
+            gr = r.get("quickstar_order_no")
+            if not gr or (r.get("receipt_status") or "") != "RETURNS_COMPLETED":
+                continue
+            state = state_by_gr.get(gr)
+            if state is None:
+                states.setdefault(gr, {"label": "목록 밖(40일 이전 신청)", "can_stop": False,
+                                       "advice": "오래된 신청이라 대개 이미 출고됐습니다. 필요하면 '배대지 단계 조회'로 확인하세요."})
+                continue
+            pre = state in quickstar_automation.PRE_SHIP_STATES
+            states[gr] = {"label": state or "?", "can_stop": pre,
+                          "advice": "출고 전입니다. 출고보류를 걸 수 있습니다." if pre else "이미 출고(또는 폐기)돼 보류할 수 없습니다."}
+            if pre and gr not in [t["gr"] for t in targets]:
+                targets.append({"gr": gr, "order": r.get("market_order_id"), "state": state,
+                                "when": (r.get("requested_at") or "")[:10], "who": _who(r)})
+        st.session_state[_HOLD_PLAN_KEY] = targets
+        st.rerun()
+
+    plan = st.session_state.get(_HOLD_PLAN_KEY)
+    if plan is not None:
+        if not plan:
+            st.success("출고 전인 환불 건이 없습니다(모두 출고 완료이거나 확인 처리됨). 👍")
+        else:
+            st.warning(f"출고 전인 환불 건 **{len(plan)}건**입니다. 출고보류를 걸까요?")
+            for t in plan:
+                st.markdown(f"🟢 `{t['gr']}` · 주문 {t['order']} · **{t['state']}** · 환불 접수 {t['when']} · {t['who']}")
+            if st.button(f"⏸ 위 {len(plan)}건에 출고보류 걸기", key="ra_hold_go", type="primary", width="stretch"):
+                results = []
+                with common.suppress_bg_rerun():
+                    with st.spinner(f"퀵스타에 출고보류 {len(plan)}건 거는 중..."):
+                        for t in plan:
+                            res = quickstar_automation.set_output_hold(t["gr"], True)
+                            results.append({"gr": t["gr"], "order": t["order"], "action": res.get("action"), "msg": res.get("msg")})
+                held = set(st.session_state.get(_HELD_KEY, []))
+                held |= {x["gr"] for x in results if x["action"] in ("held", "already")}
+                st.session_state[_HELD_KEY] = sorted(held)
+                st.session_state[_HOLD_RESULT_KEY] = results
+                st.session_state[_HOLD_PLAN_KEY] = None
+                st.rerun()
+
+    held_now = st.session_state.get(_HELD_KEY) or []
+    if held_now:
+        st.caption("이 화면에서 출고보류를 건 GR — 잘못 걸었거나 다시 보내야 하면 해제하세요.")
+        for gr in held_now:
+            if st.button(f"↩ {gr} 출고보류 해제", key=f"ra_unhold_{gr}"):
+                with common.suppress_bg_rerun():
+                    res = quickstar_automation.set_output_hold(gr, False)
+                if res.get("action") in ("released", "already"):
+                    st.session_state[_HELD_KEY] = [g for g in held_now if g != gr]
+                st.session_state[_HOLD_RESULT_KEY] = [{"gr": gr, "order": "", "action": res.get("action"), "msg": res.get("msg")}]
+                st.rerun()
+
+
 def _render_agency_section() -> None:
     """배대지(퀵스타)에 접수한 주문의 환불을, 주문이 이미 '주문종료'로 넘어갔어도 모아서 보여줍니다."""
     st.subheader("💸 배대지에 접수한 주문의 환불")
@@ -95,11 +183,13 @@ def _render_agency_section() -> None:
     since = (date.today() - timedelta(days=days)).isoformat()
 
     rows = claims_repository.list_agency_refunds(since, include_checked=show_checked, include_vendor=include_vendor)
+    states = st.session_state.setdefault(_STATE_CACHE_KEY, {})
     if not rows:
         st.success("확인할 배대지 환불이 없습니다. 👍")
+        st.divider()
+        _render_hold_block(rows, states)  # 출고보류는 이 목록과 별개로(승인한 환불 포함) 후보를 찾으므로 항상 보여줍니다
         return
 
-    states = st.session_state.setdefault(_STATE_CACHE_KEY, {})
     pending_n = sum(1 for r in rows if not r.get("refund_alert_checked_at"))
     if pending_n:
         st.warning(f"⚠️ 배대지에 접수된 주문의 환불 **{pending_n}건**을 확인하세요.")
@@ -177,6 +267,8 @@ def _render_agency_section() -> None:
                 f"{icon} `{r.get('quickstar_order_no')}` · {r.get('market_order_id')} · "
                 f"**{stt.get('label')}** — {stt.get('advice')}"
             )
+    st.divider()
+    _render_hold_block(rows, states)
     st.divider()
 
 
