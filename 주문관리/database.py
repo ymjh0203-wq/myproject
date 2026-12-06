@@ -562,6 +562,8 @@ ADDITIONAL_COLUMNS = {
         # 상품문의 답변을 등록할 때 쿠팡이 "누가 답변했는지"(replyBy)를 요구합니다.
         # 그 값이 판매자 WING 아이디입니다.
         ("wing_id", "TEXT"),
+        # 테무 연동용 Access Token(App Key=api_access_key, App Secret=api_secret_key와 함께 3종 세트).
+        ("api_access_token", "TEXT"),
     ],
     "product_inquiries": [
         # 문의가 어떤 상품/옵션에 대한 것인지 알아내기 위한 값들입니다.

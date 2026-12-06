@@ -94,6 +94,8 @@ def _secret_display(value: str, reveal: bool) -> str:
 PLATFORM_LABELS = {
     market_repository.PLATFORM_COUPANG: "쿠팡",
     market_repository.PLATFORM_NAVER: "스스",
+    market_repository.PLATFORM_TOSS: "토스",
+    market_repository.PLATFORM_TEMU: "테무",
     market_repository.PLATFORM_OTHER: "기타(연동 코드 준비 중)",
 }
 
@@ -121,6 +123,17 @@ def _render_market_detail(account: dict, reveal: bool) -> None:
             rows += [
                 ("애플리케이션 ID (client_id)", account["api_access_key"] or "-"),
                 ("애플리케이션 시크릿", _secret_display(account["api_secret_key"], reveal)),
+            ]
+        elif account["platform"] == market_repository.PLATFORM_TOSS:
+            rows += [
+                ("Access Key", _secret_display(account["api_access_key"], reveal)),
+                ("Secret Key", _secret_display(account["api_secret_key"], reveal)),
+            ]
+        elif account["platform"] == market_repository.PLATFORM_TEMU:
+            rows += [
+                ("App Key", _secret_display(account["api_access_key"], reveal)),
+                ("App Secret", _secret_display(account["api_secret_key"], reveal)),
+                ("Access Token", _secret_display(account.get("api_access_token"), reveal)),
             ]
         else:
             rows += [
@@ -175,6 +188,68 @@ def _render_market_detail(account: dict, reveal: bool) -> None:
                     f"(토큰 유효 약 {info['expires_in'] // 60}분)"
                 )
             except naver_client.NaverCommerceError as error:
+                st.error(f"연결 실패: {error}")
+            except Exception as error:  # noqa: BLE001
+                st.error(f"연결 테스트 중 오류: {error}")
+
+    # 토스쇼핑: 토큰 발급 + 오늘자 주문 1건 조회로 키·등록 IP를 확인합니다(읽기 전용).
+    if account["platform"] == market_repository.PLATFORM_TOSS:
+        st.caption(
+            "아래 '연결 테스트'는 토큰을 받고 오늘자 주문 조회를 한 번 해서 키와 **등록 IP**가 맞는지만 "
+            "확인합니다(주문을 바꾸지 않습니다). 토스는 키 발급 때 등록한 공인 IP에서만 호출됩니다 — "
+            "여러 PC에서 쓰면 PC마다 IP를 등록해야 합니다."
+        )
+        _tc = st.columns(2)
+        with _tc[0]:
+            if st.button("토스 연결 테스트", key=f"toss_test_{account['id']}", width="stretch"):
+                from integrations import toss_client
+
+                try:
+                    info = toss_client.check_connection(
+                        account.get("api_access_key") or "", account.get("api_secret_key") or ""
+                    )
+                    st.success(
+                        f"✅ 연결 성공! '{account['market_name']}' 토스쇼핑 API와 주문 조회가 정상입니다. "
+                        f"(토큰 유효 약 {info['expires_in'] // 86400}일)"
+                    )
+                except toss_client.TossError as error:
+                    st.error(f"연결 실패: {error}")
+                except Exception as error:  # noqa: BLE001
+                    st.error(f"연결 테스트 중 오류: {error}")
+        with _tc[1]:
+            if st.button("이 PC 공인 IP 확인", key=f"toss_ip_{account['id']}", width="stretch",
+                         help="토스 파트너스에 등록할 IP를 확인합니다(IP 확인 사이트 api.ipify.org에 접속)."):
+                try:
+                    import requests
+
+                    _ip = requests.get("https://api.ipify.org", timeout=6).text.strip()
+                    st.info(f"이 PC의 공인 IP: **{_ip}** — 토스쇼핑 파트너스 키 설정의 허용 IP에 등록돼 있어야 합니다.")
+                except Exception as error:  # noqa: BLE001
+                    st.error(f"IP를 확인하지 못했습니다: {error}")
+
+    # 테무: 이 토큰의 권한 목록을 조회해 연결과 주문 관련 API 이름을 확인합니다(읽기 전용).
+    if account["platform"] == market_repository.PLATFORM_TEMU:
+        st.caption(
+            "아래 '연결 테스트'는 이 토큰에 열려 있는 API 권한 목록만 조회합니다(아무것도 바꾸지 않습니다). "
+            "그중 주문 관련 항목을 보여드립니다."
+        )
+        if st.button("테무 연결 테스트", key=f"temu_test_{account['id']}"):
+            from integrations import temu_client
+
+            try:
+                info = temu_client.check_connection(
+                    account.get("api_access_key") or "", account.get("api_secret_key") or "",
+                    account.get("api_access_token") or "",
+                )
+                st.success(f"✅ 연결 성공! '{account['market_name']}' 테무 API 정상입니다. (권한 {info['scope_count']}개)")
+                if info["order_scopes"]:
+                    st.markdown("**주문·배송 관련 권한**")
+                    st.code("\n".join(info["order_scopes"]))
+                else:
+                    st.warning("주문·배송 관련 권한이 이 토큰에 보이지 않습니다. 테무 셀러센터에서 앱 권한을 확인하세요.")
+                with st.expander(f"전체 권한 목록 ({info['scope_count']}개)"):
+                    st.code("\n".join(info["all_scopes"]))
+            except temu_client.TemuError as error:
                 st.error(f"연결 실패: {error}")
             except Exception as error:  # noqa: BLE001
                 st.error(f"연결 테스트 중 오류: {error}")
@@ -237,9 +312,11 @@ def _render_market_management() -> None:
     )
     platform = PLATFORM_BY_LABEL.get(platform_label, market_repository.PLATFORM_OTHER)
     is_naver = platform == market_repository.PLATFORM_NAVER
+    is_toss = platform == market_repository.PLATFORM_TOSS
+    is_temu = platform == market_repository.PLATFORM_TEMU
 
-    # 네이버는 커머스API(공식 API)만 지원 → 연동 방식 선택을 숨기고 공식 API로 고정
-    if is_naver:
+    # 네이버·토스·테무는 공식 API만 지원 → 연동 방식 선택을 숨기고 공식 API로 고정
+    if is_naver or is_toss or is_temu:
         connection_type_label = "공식 API"
     else:
         connection_type_label = st.radio(
@@ -249,10 +326,22 @@ def _render_market_management() -> None:
     with st.form("add_market_form", clear_on_submit=True):
         market_name = st.text_input("상점/마켓명", placeholder="예: 굿디얼2호점")
 
-        vendor_id = access_key = secret_key = None
+        vendor_id = access_key = secret_key = access_token = None
         login_id = login_password = None
 
-        if is_naver:
+        if is_toss:
+            st.caption(
+                "토스쇼핑 파트너스 > 가맹점·계정 관리 > 자체 개발 > '키 발급'에서 받은 **Access Key**와 "
+                "**Secret Key**를 넣어주세요. 키 발급 때 이 PC의 **공인 IP**를 등록해야 호출됩니다."
+            )
+            access_key = st.text_input("Access Key")
+            secret_key = st.text_input("Secret Key", type="password")
+        elif is_temu:
+            st.caption("테무 셀러센터에서 받은 **App Key / App Secret / Access Token** 3가지를 넣어주세요.")
+            access_key = st.text_input("App Key")
+            secret_key = st.text_input("App Secret", type="password")
+            access_token = st.text_input("Access Token", type="password")
+        elif is_naver:
             # 네이버 커머스API: 애플리케이션 ID(client_id) + 시크릿(secret)
             #   저장은 쿠팡과 같은 칸 재사용: access_key=client_id, secret_key=secret
             st.caption(
@@ -292,6 +381,7 @@ def _render_market_management() -> None:
                         api_secret_key=secret_key or None,
                         login_id=login_id or None,
                         login_password=login_password or None,
+                        api_access_token=access_token or None,
                     )
                 except market_repository.DuplicateMarketNameError as error:
                     st.error(str(error))

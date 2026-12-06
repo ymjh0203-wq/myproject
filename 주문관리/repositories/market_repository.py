@@ -16,6 +16,8 @@ from database import get_connection
 
 PLATFORM_COUPANG = "coupang"  # 실제 연동 코드가 있는 플랫폼
 PLATFORM_NAVER = "naver"      # 네이버 스마트스토어(커머스API) - 주문수집 연동
+PLATFORM_TOSS = "toss"        # 토스쇼핑(shopping-fep API) - 키: Access Key/Secret Key
+PLATFORM_TEMU = "temu"        # 테무(Partner open API) - 키: App Key/App Secret/Access Token
 PLATFORM_OTHER = "other"      # 아직 연동 코드가 없는 플랫폼 (등록만 가능)
 
 
@@ -88,6 +90,7 @@ def create_market_account(
     api_secret_key: str = None,
     login_id: str = None,
     login_password: str = None,
+    api_access_token: str = None,
 ) -> int:
     """
     새 마켓 계정을 등록합니다.
@@ -111,7 +114,8 @@ def create_market_account(
                 """
                 UPDATE market_accounts
                 SET platform = ?, connection_type = ?, api_vendor_id = ?, api_access_key = ?,
-                    api_secret_key = ?, login_id = ?, login_password = ?, is_active = 1, created_at = ?
+                    api_secret_key = ?, login_id = ?, login_password = ?, api_access_token = ?,
+                    is_active = 1, created_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -122,6 +126,7 @@ def create_market_account(
                     api_secret_key,
                     login_id,
                     login_password,
+                    api_access_token,
                     _now(),
                     existing["id"],
                 ),
@@ -133,8 +138,8 @@ def create_market_account(
             """
             INSERT INTO market_accounts (
                 market_name, platform, connection_type, api_vendor_id, api_access_key,
-                api_secret_key, login_id, login_password, is_active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                api_secret_key, login_id, login_password, api_access_token, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             RETURNING id
             """,
             (
@@ -146,6 +151,7 @@ def create_market_account(
                 api_secret_key,
                 login_id,
                 login_password,
+                api_access_token,
                 _now(),
             ),
         )

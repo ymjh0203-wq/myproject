@@ -72,7 +72,7 @@ def _delivery_bar(label: str, count, nav: str, bg: str) -> str:
 
 _PERIOD_DAYS = {"최근 7일": 7, "최근 14일": 14, "최근 30일": 30, "전체 기간(최근 90일로 조회)": 90}
 
-_PLATFORM_DISPLAY = {"coupang": "쿠팡", "other": "기타"}
+_PLATFORM_DISPLAY = {"coupang": "쿠팡", "naver": "스스", "toss": "토스", "temu": "테무", "other": "기타"}
 
 
 def _period_to_range(period_label: str):
