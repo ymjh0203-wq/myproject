@@ -85,6 +85,17 @@ def _client_for_account(account: dict) -> CoupangClient:
     )
 
 
+def _is_coupang_order(order: dict) -> bool:
+    """이 주문이 쿠팡 주문인지(market_name이 비어 있는 옛 데이터는 쿠팡으로 봄)."""
+    return (order.get("market_name") or MARKET_NAME) == MARKET_NAME
+
+
+def _non_coupang_message(order: dict, action: str) -> str:
+    label = {"toss": "토스", "temu": "테무"}.get(order.get("market_name"), order.get("market_name") or "쿠팡 외")
+    return (f"{label} 주문은 앱에서 {action}을(를) 아직 지원하지 않습니다. "
+            f"{label} 판매자 화면에서 처리해주세요.")
+
+
 def _client_for_order(order: dict) -> CoupangClient:
     """주문이 어느 마켓 계정 것인지 찾아서, 그 계정 정보로 클라이언트를 만듭니다."""
     account_id = order.get("market_account_id")
@@ -134,7 +145,8 @@ def _maybe_advance_work_status(order_id: int, current_status: str, target_status
         order_repository.update_work_status(order_id, target_status, changed_by="auto")
 
 
-def _save_one_order(raw_order: dict, target_work_status: str, market_account_id: int) -> str:
+def _save_one_order(raw_order: dict, target_work_status: str, market_account_id: int,
+                    market_name: str = MARKET_NAME) -> str:
     """
     주문 하나를 저장하거나 갱신합니다.
     새로 저장했으면 "new", 이미 있어서 갱신했으면 "updated"를 돌려줍니다.
@@ -143,7 +155,7 @@ def _save_one_order(raw_order: dict, target_work_status: str, market_account_id:
     shipment_box_id = raw_order["shipment_box_id"]
     raw_json = json.dumps(raw_order, ensure_ascii=False)
 
-    existing = order_repository.find_by_market_order(MARKET_NAME, market_order_id, shipment_box_id)
+    existing = order_repository.find_by_market_order(market_name, market_order_id, shipment_box_id)
 
     # ★전량취소 박스: 쿠팡이 상품준비중으로 남겨 둬도 품목이 전부 취소(남은 수량 0)면 보낼 게 없으므로
     #   신규주문/발송대기로 살리지 않고 '주문종료'로 둡니다. (부분취소는 남은 수량으로 그대로 진행)
@@ -179,7 +191,7 @@ def _save_one_order(raw_order: dict, target_work_status: str, market_account_id:
         result = "updated"
     else:
         order_id = order_repository.insert_order(
-            market_name=MARKET_NAME,
+            market_name=market_name,
             market_order_id=market_order_id,
             shipment_box_id=shipment_box_id,
             ordered_at=raw_order["ordered_at"],
@@ -287,9 +299,23 @@ def sync_orders_for_stage(work_status: str, period_from=None, period_to=None) ->
                 total_errors += 1
                 error_messages.append(f"[{account['market_name']}] {error}")
 
+    # ★토스·테무 주문도 같은 수집에 합류시킵니다(쿠팡 결과와 별개 — 여기서 실패해도 쿠팡 수집은 그대로).
+    _coupang_errors = total_errors  # 쿠팡 쪽 오류 수(토스·테무 오류와 구분: 쿠팡이 정상이면 전체를 '실패'로 보이지 않게)
+    try:
+        from services import market_sync_service
+        _other = market_sync_service.sync_other_markets(work_status, period_from, period_to)
+        total_new += _other["new"]
+        total_updated += _other["updated"]
+        total_errors += len(_other["errors"])
+        error_messages.extend(_other["errors"])
+        error_messages.extend(_other["notes"])  # 안내(테무 주문 감지 등)는 오류 집계에 안 넣고 메시지로만
+    except Exception as error:  # noqa: BLE001
+        total_errors += 1
+        error_messages.append(f"[토스·테무] 수집 중 오류: {error}")
+
     if total_errors == 0:
         status = "success"
-    elif total_new + total_updated > 0:
+    elif total_new + total_updated > 0 or _coupang_errors == 0:
         status = "partial"
     else:
         status = "fail"
@@ -846,7 +872,8 @@ def advance_confirmed_orders(min_days_since_order: int = 30, dry_run: bool = Fal
     confirmed_rank = order_rank.get(models.WORK_STATUS_PURCHASE_CONFIRMED, -1)
     cutoff = (date.today() - timedelta(days=min_days_since_order)).isoformat()
 
-    delivered = order_repository.list_orders_by_work_status(models.WORK_STATUS_DELIVERED)
+    delivered = [o for o in order_repository.list_orders_by_work_status(models.WORK_STATUS_DELIVERED)
+                 if _is_coupang_order(o)]  # 토스는 자체 '구매확정' 상태를 주므로 30일 규칙을 적용하지 않음
     scanned = len(delivered)
 
     to_advance = [
@@ -1129,12 +1156,17 @@ def move_orders_to_ready_to_ship(orders: list) -> dict:
     돌려주는 값: {"moved_count": int, "failed": [{"market_order_id": str, "message": str}, ...]}
     """
     orders_by_account_id = {}
+    _non_coupang_failed = []
     for order in orders:
+        if not _is_coupang_order(order):  # 쿠팡 API로 보내면 안 되는 주문(토스·테무)은 건드리지 않음
+            _non_coupang_failed.append({"market_order_id": order.get("market_order_id"),
+                                        "message": _non_coupang_message(order, "발송대기 이동")})
+            continue
         orders_by_account_id.setdefault(order.get("market_account_id"), []).append(order)
 
     moved_count = 0
     closed_count = 0  # 쿠팡에서 취소되어 주문종료로 정리한 건
-    failed = []
+    failed = list(_non_coupang_failed)  # 토스·테무 주문은 여기서 처리하지 않고 안내와 함께 실패로 돌려줌
 
     for account_orders in orders_by_account_id.values():
         client = _client_for_order(account_orders[0])
@@ -1188,6 +1220,8 @@ def register_invoice_and_move_to_shipping(
 
     돌려주는 값: {"succeeded": bool, "message": str}
     """
+    if not _is_coupang_order(order):
+        return {"succeeded": False, "message": _non_coupang_message(order, "송장 등록")}
     client = _client_for_order(order)
 
     try:
@@ -1213,6 +1247,8 @@ def update_invoice_for_shipping(order: dict, delivery_company_code: str, invoice
     """이미 배송중인 주문의 송장(택배사+운송장번호)을 쿠팡에서 수정하고, 성공하면 우리 DB도 갱신합니다.
     돌려주는 값: {"succeeded": bool, "message": str, "already": bool}
     ★'이미 저장된 송장번호' 오류는 이미 등록된 상태라 실패가 아닌 '건너뜀(already)'으로 돌려줍니다."""
+    if not _is_coupang_order(order):
+        return {"succeeded": False, "already": False, "message": _non_coupang_message(order, "송장 수정")}
     client = _client_for_order(order)
     try:
         result = client.update_invoice(order, delivery_company_code, invoice_number)

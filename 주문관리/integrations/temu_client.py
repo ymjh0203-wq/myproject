@@ -79,3 +79,15 @@ def check_connection(app_key: str, app_secret: str, access_token: str) -> dict:
     names = sorted(s for s in scopes if isinstance(s, str))
     order = [s for s in names if "order" in s.lower() or "parent" in s.lower() or "ship" in s.lower()]
     return {"scope_count": len(names), "order_scopes": order, "all_scopes": names}
+
+
+def count_orders(app_key: str, app_secret: str, access_token: str) -> int:
+    """테무 주문 총 건수를 조회합니다(읽기 전용, bg.order.list.v2.get — v1 bg.order.list.get은 폐기됨 오류 3000037).
+    ★2026-12 현재 테무에 주문이 0건이라 주문 필드 구조를 확인하지 못해, 주문 '변환·저장'은 아직 없습니다.
+      주문이 생기면 이 건수로 감지해 화면에 알려주고, 구조를 확인한 뒤 변환을 붙입니다."""
+    result = call("bg.order.list.v2.get", (app_key or "").strip(), (app_secret or "").strip(),
+                  (access_token or "").strip(), {"pageNumber": 1, "pageSize": 1})
+    try:
+        return int(result.get("totalItemNum") or 0)
+    except (TypeError, ValueError):
+        return 0

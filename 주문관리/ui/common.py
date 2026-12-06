@@ -26,7 +26,7 @@ from repositories import (
 from services import claims_sync_service, privacy, product_link_service, sync_service
 from ui import settings
 
-MARKET_DISPLAY_NAME = {"coupang": "쿠팡"}
+MARKET_DISPLAY_NAME = {"coupang": "쿠팡", "toss": "토스", "temu": "테무"}
 
 # 쿠팡 마켓수수료율(정산 계산용). 판매자 방침으로 12% 일괄 적용합니다.
 COUPANG_FEE_RATE = 0.12

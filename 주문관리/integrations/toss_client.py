@@ -14,7 +14,7 @@
 # ==========================================================
 
 import time
-from datetime import date
+from datetime import date, timedelta
 
 import requests
 
@@ -96,3 +96,87 @@ def check_connection(access_key: str, secret_key: str) -> dict:
     today = date.today().isoformat()
     _get(info["access_token"], "/orders/v2", {"startDate": today, "endDate": today, "limit": 1})
     return {"expires_in": info["expires_in"], "orders_ok": True}
+
+
+# ------------------------------------------------------
+# 주문 조회·변환 (읽기 전용)
+# ------------------------------------------------------
+# 근거: 토스쇼핑 개발자 문서 주문 API + 실주문 1건으로 확인한 응답 필드.
+#   GET /orders/v2?startDate&endDate(yyyy-MM-dd, 최대 31일)&limit(최대 50)&nextCursor
+#   응답: success.results[](주문상품 단위) + success.nextCursor(없으면 마지막)
+#   주문상품(orderProductId) 하나가 앱의 '배송박스' 한 건에 해당합니다.
+
+
+def _get_authed(access_key: str, secret_key: str, path: str, params: dict) -> dict:
+    """토큰이 만료돼 401이면 새로 발급받아 한 번만 다시 시도합니다."""
+    for attempt in range(2):
+        token = request_token(access_key, secret_key, force=(attempt == 1))["access_token"]
+        try:
+            return _get(token, path, params)
+        except TossError as error:
+            if "HTTP 401" in str(error) and attempt == 0:
+                continue
+            raise
+    raise TossError("토스 토큰을 갱신하지 못했습니다.")
+
+
+def fetch_orders(access_key: str, secret_key: str, start: date, end: date) -> list:
+    """기간(start~end, 날짜 포함) 안의 주문상품을 전부 가져옵니다. 31일씩 나눠 조회하고 커서를 끝까지 따라갑니다."""
+    results, chunk_start = [], start
+    while chunk_start <= end:
+        chunk_end = min(chunk_start + timedelta(days=30), end)
+        cursor = None
+        for _ in range(400):  # 안전 상한(50건 × 400페이지)
+            params = {"startDate": chunk_start.isoformat(), "endDate": chunk_end.isoformat(), "limit": 50}
+            if cursor:
+                params["nextCursor"] = cursor
+            success = (_get_authed(access_key, secret_key, "/orders/v2", params).get("success")) or {}
+            results.extend(success.get("results") or [])
+            cursor = success.get("nextCursor")
+            if not cursor:
+                break
+        chunk_start = chunk_end + timedelta(days=1)
+    return results
+
+
+def to_internal_order(raw: dict) -> dict:
+    """토스 주문상품 1건을 앱 내부 주문 형식(쿠팡 변환 결과와 같은 모양)으로 바꿉니다.
+    market_order_id=orderId, shipment_box_id=orderProductId(상품 단위 고유값)."""
+    def s(value):
+        return "" if value is None else str(value)
+
+    items = [{
+        "market_item_id": s(raw.get("productItemId") or raw.get("productId")),
+        "product_name": raw.get("productName") or "",
+        "option_name": raw.get("optionName") or "",
+        "quantity": int(raw.get("quantity") or 0),
+        "canceled_quantity": 0,
+        "sales_amount": int(raw.get("price") or 0),  # price = 판매가 × 수량
+        "seller_product_code": s(raw.get("productManagementCode")),
+        "seller_option_code": s(raw.get("productItemManagementCode")),
+        "delivery_charge_type_name": "",
+        "estimated_shipping_date": s(raw.get("shippingDeadlineAt")),
+    }]
+    return {
+        "market_order_id": s(raw.get("orderId")),
+        "shipment_box_id": s(raw.get("orderProductId")),
+        "ordered_at": s(raw.get("orderedAt")),
+        "market_status": s(raw.get("orderProductStatus")),
+        "items": items,
+        "shipping_fee": int(raw.get("deliveryFee") or 0),
+        "settlement_amount": None,
+        "receiver_name": raw.get("receiverName") or "",
+        # 토스는 안심번호(receiverPhone)와 실번호(receiverRealPhone)를 따로 줍니다 → 통관·연락은 실번호.
+        "receiver_phone_raw": raw.get("receiverPhone") or raw.get("receiverRealPhone") or "",
+        "customs_phone": raw.get("receiverRealPhone") or None,
+        "pccc": "",  # ★토스 주문 응답에는 개인통관고유부호가 없습니다(별도로 받아야 함).
+        "zip_code": s(raw.get("zipCode")),
+        "address_basic": raw.get("address") or "",
+        "address_detail": raw.get("detailAddress") or "",
+        "orderer_name": raw.get("ordererName") or "",
+        "orderer_phone": raw.get("ordererRealPhone") or raw.get("ordererPhone") or "",
+        "paid_at": s(raw.get("orderedAt")),
+        "remote_area": (raw.get("deliveryLocationType") or "") in ("JEJU", "MOUNTAIN"),
+        "market_delivery_company_name": s(raw.get("deliveryCompanyCode")),
+        "market_invoice_number": s(raw.get("shippingTrackingNumber")),
+    }
