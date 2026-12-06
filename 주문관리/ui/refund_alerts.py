@@ -104,8 +104,13 @@ def _render_agency_section() -> None:
     if pending_n:
         st.warning(f"⚠️ 배대지에 접수된 주문의 환불 **{pending_n}건**을 확인하세요.")
 
+    # 전체 선택: 체크하면 표의 '확인' 칸이 모두 체크된 상태로 시작합니다(그 뒤 일부만 해제 가능).
+    select_all = st.checkbox("☑ 전체 선택 / 해제", value=False, key="ra_agency_select_all",
+                             help="표의 '확인' 칸을 한 번에 모두 체크합니다. 일부는 직접 해제한 뒤 '체크한 항목 확인 처리'를 누르세요.")
+    already_checked = [bool(r.get("refund_alert_checked_at")) for r in rows]  # DB에 이미 확인 처리된 건
+
     view = pd.DataFrame([{
-        "확인": bool(r.get("refund_alert_checked_at")),
+        "확인": bool(r.get("refund_alert_checked_at")) or select_all,
         "접수일": (r.get("requested_at") or "")[:16].replace("T", " "),
         "종류": _TYPE_KO.get(r["claim_type"], r["claim_type"]),
         "처리": _who(r),
@@ -121,7 +126,7 @@ def _render_agency_section() -> None:
 
     edited = st.data_editor(
         view, hide_index=True, width="stretch",
-        key=f"ra_agency_editor_{len(states)}_{show_checked}_{include_vendor}_{days}",
+        key=f"ra_agency_editor_{len(states)}_{show_checked}_{include_vendor}_{days}_{select_all}",
         column_config={
             "_claim_id": None,
             "확인": st.column_config.CheckboxColumn("확인", width="small"),
@@ -149,7 +154,7 @@ def _render_agency_section() -> None:
     with b[1]:
         if st.button("✅ 체크한 항목 확인 처리", key="ra_agency_ack", type="primary", width="stretch"):
             ids = [int(view.iloc[i]["_claim_id"]) for i in range(len(view))
-                   if bool(edited.iloc[i]["확인"]) and not bool(view.iloc[i]["확인"])]
+                   if bool(edited.iloc[i]["확인"]) and not already_checked[i]]
             if ids:
                 n = claims_repository.mark_refund_alerts_checked(ids, True)
                 st.session_state["ra_msg"] = f"배대지 환불 {n}건 확인 처리했습니다."
