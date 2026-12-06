@@ -162,6 +162,35 @@ def create_market_account(
         connection.close()
 
 
+_CREDENTIAL_COLUMNS = (
+    "api_vendor_id", "api_access_key", "api_secret_key", "api_access_token", "login_id", "login_password",
+)
+
+
+def update_market_credentials(market_account_id: int, **fields) -> int:
+    """계정의 연동 정보(키·토큰·로그인)를 수정합니다. ★비어 있는 값은 '변경 없음'으로 보고
+    기존 값을 그대로 둡니다(바꿀 칸만 채우면 됨). 실제로 바꾼 항목 수를 돌려줍니다.
+    허용 칸: api_vendor_id, api_access_key, api_secret_key, api_access_token, login_id, login_password"""
+    changes = {
+        column: value.strip()
+        for column, value in fields.items()
+        if column in _CREDENTIAL_COLUMNS and isinstance(value, str) and value.strip()
+    }
+    if not changes:
+        return 0
+    assignments = ", ".join(f"{column} = ?" for column in changes)  # 컬럼명은 위 허용 목록에서만 옴
+    connection = get_connection()
+    try:
+        connection.execute(
+            f"UPDATE market_accounts SET {assignments} WHERE id = ?",
+            (*changes.values(), market_account_id),
+        )
+        connection.commit()
+        return len(changes)
+    finally:
+        connection.close()
+
+
 def set_wing_id(market_account_id: int, wing_id: str) -> None:
     """
     상점의 WING 아이디를 저장합니다.

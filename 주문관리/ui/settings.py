@@ -254,6 +254,63 @@ def _render_market_detail(account: dict, reveal: bool) -> None:
             except Exception as error:  # noqa: BLE001
                 st.error(f"연결 테스트 중 오류: {error}")
 
+    _render_credentials_editor(account)
+
+
+# 플랫폼별 수정 가능한 칸: (DB 컬럼, 화면 라벨, 비밀값 여부)
+_EDITABLE_FIELDS = {
+    market_repository.PLATFORM_TOSS: [
+        ("api_access_key", "Access Key", False), ("api_secret_key", "Secret Key", True)],
+    market_repository.PLATFORM_TEMU: [
+        ("api_access_key", "App Key", False), ("api_secret_key", "App Secret", True),
+        ("api_access_token", "Access Token", True)],
+    market_repository.PLATFORM_NAVER: [
+        ("api_access_key", "애플리케이션 ID (client_id)", False),
+        ("api_secret_key", "애플리케이션 시크릿 (secret)", True)],
+    market_repository.PLATFORM_COUPANG: [
+        ("api_vendor_id", "업체코드 / Vendor ID", False), ("api_access_key", "Access Key", False),
+        ("api_secret_key", "Secret Key", True)],
+}
+
+
+def _render_credentials_editor(account: dict) -> None:
+    """선택한 계정의 연동 정보(키·토큰)를 수정합니다. 비운 칸은 기존 값을 그대로 유지합니다.
+    (예: Secret Key 칸에 Access Key를 잘못 붙여넣었을 때 삭제·재등록 없이 값만 교체)"""
+    if account["connection_type"] == "api":
+        fields = _EDITABLE_FIELDS.get(account["platform"]) or [
+            ("api_vendor_id", "업체코드 / Vendor ID", False), ("api_access_key", "Access Key", False),
+            ("api_secret_key", "Secret Key", True)]
+    else:
+        fields = [("login_id", "로그인 아이디", False), ("login_password", "로그인 비밀번호", True)]
+
+    with st.expander("✏️ 연동 정보 수정 (비워 둔 칸은 그대로 유지)"):
+        st.caption(
+            "바꿀 값만 입력하세요. 비워 둔 칸은 지금 저장된 값이 유지됩니다. "
+            "키는 **복사 버튼으로 복사해서 붙여넣기** 하는 것을 권합니다."
+        )
+        with st.form(f"edit_cred_form_{account['id']}", clear_on_submit=True):
+            new_values = {}
+            for column, label, secret in fields:
+                new_values[column] = st.text_input(
+                    label, type="password" if secret else "default",
+                    key=f"edit_cred_{account['id']}_{column}",
+                )
+            if st.form_submit_button("수정 저장"):
+                access = new_values.get("api_access_key", "").strip() or (account.get("api_access_key") or "")
+                secret = new_values.get("api_secret_key", "").strip() or (account.get("api_secret_key") or "")
+                if account["connection_type"] == "api" and access and secret and access == secret:
+                    st.error(
+                        "Access Key(또는 ID)와 Secret Key가 같은 값입니다. 둘 중 하나를 잘못 붙여넣은 것 같아 "
+                        "저장하지 않았습니다. 각 칸에 맞는 값을 확인해 주세요."
+                    )
+                else:
+                    changed = market_repository.update_market_credentials(account["id"], **new_values)
+                    if changed:
+                        st.success(f"'{account['market_name']}' 연동 정보 {changed}건을 수정했습니다. 연결 테스트를 눌러 확인하세요.")
+                        st.rerun()
+                    else:
+                        st.info("바뀐 값이 없습니다. 수정할 칸에 값을 입력해 주세요.")
+
 
 def _render_market_management() -> None:
     st.subheader("마켓 연동 관리")
@@ -370,6 +427,12 @@ def _render_market_management() -> None:
         if submitted:
             if not market_name.strip():
                 st.error("상점/마켓명을 입력해주세요.")
+            elif (connection_type_label == "공식 API" and access_key and secret_key
+                  and access_key.strip() == secret_key.strip()):
+                st.error(
+                    "Access Key(또는 ID)와 Secret Key가 같은 값입니다. 둘 중 하나를 잘못 붙여넣은 것 같아 "
+                    "추가하지 않았습니다. 각 칸에 맞는 값을 확인해 주세요."
+                )
             else:
                 try:
                     market_repository.create_market_account(
