@@ -4,7 +4,8 @@
 # 근거: 토스쇼핑 개발자 문서(shopping-docs.toss.im) + 상품등록 프로젝트(market-workbench)에서
 #       이미 검증된 토큰 발급 방식.
 #   - 토큰: POST https://oauth2.cert.toss.im/token  (client_credentials, scope=toss-shopping-fep:write)
-#           토큰 유효기간이 매우 길어(약 1년) 호출마다 새로 발급하지 않고 메모리에 보관합니다.
+#           실측(2026-12): 발급 토큰 유효기간은 약 1시간(expires_in=3599)입니다(문서 예시의 1년과 다름).
+#           토스가 과도한 재발급을 제한할 수 있어, 만료 직전까지 메모리에 보관해 재사용합니다.
 #   - 주문: GET  https://shopping-fep.toss.im/api/v3/shopping-fep/orders/v2?startDate&endDate
 #   - ★토스는 키를 발급할 때 등록한 '공인 IP'에서만 호출됩니다(여러 PC면 PC마다 IP 등록 필요).
 #   - 응답은 성공/실패와 관계없이 HTTP 200일 수 있어, 본문 resultType(SUCCESS/FAIL)을 봅니다.
@@ -37,7 +38,7 @@ def request_token(access_key: str, secret_key: str, force: bool = False) -> dict
     if not access_key or not secret_key:
         raise TossError("Access Key와 Secret Key를 모두 입력하세요.")
     cached = _token_cache.get((access_key, secret_key))
-    if cached and not force and cached[1] - time.time() > 3600:
+    if cached and not force and cached[1] - time.time() > 120:  # 만료 2분 전까지 재사용
         return {"access_token": cached[0], "expires_in": int(cached[1] - time.time())}
     try:
         response = requests.post(

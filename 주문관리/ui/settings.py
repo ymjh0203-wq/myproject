@@ -210,7 +210,7 @@ def _render_market_detail(account: dict, reveal: bool) -> None:
                     )
                     st.success(
                         f"✅ 연결 성공! '{account['market_name']}' 토스쇼핑 API와 주문 조회가 정상입니다. "
-                        f"(토큰 유효 약 {info['expires_in'] // 86400}일)"
+                        f"(토큰 유효 약 {max(info['expires_in'] // 60, 1)}분 — 만료 전까지 재사용됩니다)"
                     )
                 except toss_client.TossError as error:
                     st.error(f"연결 실패: {error}")
