@@ -543,6 +543,28 @@ def save_quickstar_cost(gr: str, unit, ship, recv_name: str, recv_phone: str,
         connection.close()
 
 
+def mark_validation_not_required() -> None:
+    """국내 위탁상품(토스·테무) 주문의 통관검증 상태를 '해당없음(국내)'로 맞춥니다(이미 그 값이면 건드리지 않음).
+    통관고유부호가 없는 주문이라 관세청 검증 대상이 아니고, 이 값이어야 '발송 가능'으로 표시됩니다."""
+    names = sorted(models.DOMESTIC_MARKETS)
+    placeholders = ",".join("?" for _ in names)
+    connection = get_connection()
+    try:
+        connection.execute(
+            f"""
+            UPDATE shipping_information
+            SET validation_status = ?, validation_message = ?, last_validated_at = ?
+            WHERE COALESCE(validation_status, '') <> ?
+              AND order_id IN (SELECT id FROM orders WHERE market_name IN ({placeholders}))
+            """,
+            (models.VALIDATION_STATUS_NOT_REQUIRED, "국내 위탁상품 — 통관검증 불필요", _now(),
+             models.VALIDATION_STATUS_NOT_REQUIRED, *names),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def list_orders_missing_gr() -> list:
     """GR신청번호(quickstar_order_no)가 없지만 운송장은 있는 주문들을, 매칭에 필요한
     운송장·수취인명과 함께 돌려줍니다. (퀵스타 신청내역으로 GR번호를 백필할 대상)"""
@@ -555,6 +577,7 @@ def list_orders_missing_gr() -> list:
             FROM orders o
             LEFT JOIN shipping_information s ON s.order_id = o.id
             WHERE (o.quickstar_order_no IS NULL OR o.quickstar_order_no = '')
+              AND COALESCE(o.market_name, 'coupang') NOT IN ('toss', 'temu')  -- 국내 위탁은 배대지 신청서가 없음
               AND ((o.invoice_number IS NOT NULL AND o.invoice_number <> '')
                 OR (o.market_invoice_number IS NOT NULL AND o.market_invoice_number <> ''))
             """
@@ -594,6 +617,7 @@ def list_ready_to_ship_missing_gr() -> list:
             FROM orders o
             LEFT JOIN shipping_information s ON s.order_id = o.id
             WHERE (o.quickstar_order_no IS NULL OR o.quickstar_order_no = '')
+              AND COALESCE(o.market_name, 'coupang') NOT IN ('toss', 'temu')  -- 국내 위탁은 배대지 신청서가 없음
               AND o.work_status = ?
             """,
             (models.WORK_STATUS_READY_TO_SHIP,),

@@ -49,10 +49,22 @@ VALIDATION_STATUS_OFFICIAL_PASSED = "공식검증 완료"
 VALIDATION_STATUS_OFFICIAL_MISMATCH = "공식검증 불일치"
 VALIDATION_STATUS_REQUEST_ERROR = "검증 요청 오류"
 VALIDATION_STATUS_NEEDS_REVALIDATION = "재검증 필요"
+# 국내 위탁상품(토스·테무)은 개인통관고유부호·관세청 검증이 필요 없습니다.
+VALIDATION_STATUS_NOT_REQUIRED = "해당없음(국내)"
+
+# 통관·배대지가 필요 없는 '국내 위탁상품' 마켓(orders.market_name 값).
+DOMESTIC_MARKETS = {"toss", "temu"}
+
+
+def is_domestic_market(market_name) -> bool:
+    """이 마켓 주문이 국내 위탁상품(통관검증·퀵스타 배대지 불필요)인지."""
+    return (market_name or "") in DOMESTIC_MARKETS
+
 
 # 이 상태일 때만 발송(다음 단계 진행)을 허용합니다.
 SHIPPABLE_VALIDATION_STATUSES = {
     VALIDATION_STATUS_OFFICIAL_PASSED,
+    VALIDATION_STATUS_NOT_REQUIRED,
 }
 
 

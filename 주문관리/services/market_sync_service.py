@@ -132,4 +132,9 @@ def sync_other_markets(work_status: str, period_from=None, period_to=None) -> di
             out["errors"].append(f"[테무 {account['market_name']}] {error}")
         except Exception as error:  # noqa: BLE001
             out["errors"].append(f"[테무 {account['market_name']}] 확인 중 오류: {error}")
+    # 국내 위탁상품은 통관검증 대상이 아님 → 상태를 '해당없음(국내)'로 맞춰 '발송 가능'으로 표시되게 함(멱등)
+    try:
+        order_repository.mark_validation_not_required()
+    except Exception as error:  # noqa: BLE001
+        out["errors"].append(f"[토스·테무] 통관검증 표시 중 오류: {error}")
     return out

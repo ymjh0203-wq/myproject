@@ -79,6 +79,7 @@ def _confirm_official_check(orders: list) -> None:
             match_count = 0
             mismatch_count = 0
             error_count = 0
+            domestic_count = 0  # 국내 위탁(토스·테무): 통관검증 불필요
             sms_sent = 0
             sms_failed = 0
             sms_already = 0
@@ -86,7 +87,9 @@ def _confirm_official_check(orders: list) -> None:
             with st.spinner(f"관세청 서버에 {len(orders)}건 조회 중입니다..."):
                 for order in orders:
                     result = customs_service.run_official_check(order)
-                    if result.status_code == models.VALIDATION_STATUS_OFFICIAL_PASSED:
+                    if result.status_code == models.VALIDATION_STATUS_NOT_REQUIRED:
+                        domestic_count += 1
+                    elif result.status_code == models.VALIDATION_STATUS_OFFICIAL_PASSED:
                         match_count += 1
                     elif result.status_code == models.VALIDATION_STATUS_OFFICIAL_MISMATCH:
                         mismatch_count += 1
@@ -105,6 +108,8 @@ def _confirm_official_check(orders: list) -> None:
                     else:
                         error_count += 1
             summary = f"일치 {match_count}건 / 불일치 {mismatch_count}건 / 오류 {error_count}건"
+            if domestic_count:
+                summary += f" / 국내 위탁(검증 불필요) {domestic_count}건"
             if auto_error_sms:
                 # 이번에 실제로 나간 것 + 왜 안 나갔는지(이미발송/전화없음/실패)까지 흔적을 보여줍니다.
                 summary += f" · 자동문자 발송 {sms_sent}건"
@@ -174,6 +179,11 @@ def _confirm_quickstar_submit(orders: list) -> None:
     처음 한 번은 '퀵스타 자동화 시작'으로 로그인해야 합니다.
     """
     order = orders[0]  # 퀵스타 버튼은 한 주문씩 눌러서 열립니다.
+    if models.is_domestic_market(order.get("market_name")):
+        st.info("국내 위탁상품(토스·테무) 주문은 퀵스타 배대지 접수 대상이 아닙니다. 위탁처로 직접 주문해주세요.")
+        if st.button("닫기", key=f"qs_domestic_close_{order['id']}"):
+            st.rerun()
+        return
     shipping = order.get("shipping") or {}
     key = order["id"]
 
@@ -693,7 +703,8 @@ def render() -> None:
     for order, row in zip(orders, all_rows):
         if not common.matches_search(row, keyword):
             continue
-        if problem_only and row["통관검증 상태"] in (models.VALIDATION_STATUS_OFFICIAL_PASSED, "미검증"):
+        if problem_only and row["통관검증 상태"] in (
+                models.VALIDATION_STATUS_OFFICIAL_PASSED, models.VALIDATION_STATUS_NOT_REQUIRED, "미검증"):
             continue
         if unchecked_only and row["통관검증 상태"] != "미검증":
             continue

@@ -140,5 +140,26 @@ check("송장 수정 차단", sync_service.update_invoice_for_shipping(toss_orde
 mv = sync_service.move_orders_to_ready_to_ship([toss_order])
 check("발송대기 이동 차단(실패로 안내)", mv["moved_count"] == 0 and len(mv["failed"]) == 1 and "토스" in mv["failed"][0]["message"], str(mv))
 
+# 7) 국내 위탁상품: 통관검증 불필요 → '해당없음(국내)', 발송 가능, 검증·GR 매칭 대상 제외
+from services import customs_service  # noqa: E402
+from ui import common  # noqa: E402
+
+conn = database.get_connection()
+vs = [r["validation_status"] for r in conn.execute(
+    "SELECT s.validation_status FROM shipping_information s JOIN orders o ON o.id = s.order_id WHERE o.market_name = 'toss'").fetchall()]
+conn.close()
+check("토스 주문 통관검증=해당없음(국내)", vs and all(v == models.VALIDATION_STATUS_NOT_REQUIRED for v in vs), str(vs))
+toss_now = [o for o in repo.list_orders_by_work_status(models.WORK_STATUS_READY_TO_SHIP) if o["market_name"] == "toss"][0]
+row = common.build_full_row(toss_now, 1, reveal=True)
+check("표에서 '발송 가능 여부'=가능", row["발송 가능 여부"] == "가능" and row["통관검증 상태"] == "해당없음(국내)",
+      f"{row['통관검증 상태']}/{row['발송 가능 여부']}")
+res = customs_service.run_official_check(toss_now)   # 네트워크 없이 끝나야 함(유니패스 조회 안 함)
+check("관세청 공식검증 건너뜀(해당없음)", res.status_code == models.VALIDATION_STATUS_NOT_REQUIRED and res.is_success, res.status_code)
+repo.insert_order(market_name="coupang", market_order_id="C-1", shipment_box_id="CB-1", ordered_at="2026-12-05T10:00:00",
+                  market_status="INSTRUCT", raw_response_json="{}", work_status=models.WORK_STATUS_READY_TO_SHIP,
+                  shipping_fee=0, settlement_amount=None, market_account_id=mr.list_market_accounts(platform="coupang")[0]["id"])
+missing = {o["market_order_id"] for o in repo.list_ready_to_ship_missing_gr()}
+check("GR 채우기 대상: 쿠팡만, 토스 제외", "C-1" in missing and not (missing & {"1002", "1010"}), str(missing))
+
 print("\n결과:", "모두 통과" if ok else "실패 있음")
 sys.exit(0 if ok else 1)
